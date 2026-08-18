@@ -105,8 +105,35 @@ The threshold is clamped to the length of the month, so `rollover_day: 31`
 still triggers on 28 February. The resolved period is always shown in the
 Telegram confirmation and can be overridden before anything is uploaded.
 
+## Using it
+
+Send a photo, an image file or a PDF to the group. The bot replies with a
+confirmation showing the period it resolved, the file name it will archive and
+the recipient, plus four buttons:
+
+```
+◀ Previous month     Next month ▶
+✅ Confirm           ✖ Cancel
+```
+
+Nothing is uploaded or sent until Confirm is pressed. Confirmations stay
+actionable for 24 hours and survive add-on restarts.
+
+### Commands
+
+| Command | Effect |
+| --- | --- |
+| `/status` | Setup checklist, pipeline state and the current period. |
+| `/last` | The most recent archived receipt with its Drive link. |
+| `/period YYYY-MM` | Set the period of the receipt waiting for confirmation. |
+| `/cancel` | Discard the receipt waiting for confirmation. |
+| `/resend` | Send the last archived receipt again. |
+| `/link` | Link or re-link the WhatsApp session. |
+| `/help` | What the bot does. |
+
 ## Status
 
-This is milestone 1: option loading, validation and the status panel. Telegram
-intake, Drive archiving, WhatsApp delivery and the MQTT entities land in the
-following milestones.
+Milestone 2. Telegram intake, the confirmation flow and the receipt history
+work. Google Drive archiving and WhatsApp delivery are still placeholders: a
+confirmed receipt is downloaded and then reported as not forwarded. The MQTT
+entities land with the last milestone.

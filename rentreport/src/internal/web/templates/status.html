@@ -65,6 +65,17 @@
   dd { margin: 0; overflow-wrap: anywhere; }
   code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
   footer { color: var(--muted); font-size: 0.85rem; text-align: center; }
+  .worker { display: flex; gap: 12px; align-items: baseline; }
+  .worker-detail { color: var(--muted); font-size: 0.9rem; }
+  .error { color: var(--pending); font-size: 0.9rem; margin-top: 6px; }
+  .table-scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+  th { text-align: left; font-weight: 600; color: var(--muted); font-size: 0.8rem;
+       text-transform: uppercase; letter-spacing: 0.04em; padding: 0 12px 8px 0; white-space: nowrap; }
+  td { padding: 8px 12px 8px 0; border-top: 1px solid var(--border); vertical-align: top; }
+  td:last-child, th:last-child { padding-right: 0; }
+  a { color: var(--accent); }
+  .empty { color: var(--muted); margin: 0; }
 </style>
 </head>
 <body>
@@ -77,7 +88,7 @@
 
   <section class="banner{{if .Ready}} ready{{end}}">
     {{if .Ready}}
-      <p><strong>Configuration complete.</strong> Telegram, Google Drive and WhatsApp delivery are not wired up yet &mdash; this build only validates the setup.</p>
+      <p><strong>Configuration complete.</strong> Receipts are received and confirmed on Telegram. Google Drive archiving and WhatsApp delivery are not wired up yet, so a confirmed receipt is downloaded and then stops there.</p>
     {{else}}
       <p><strong>Setup incomplete.</strong> Fill in the missing options on the add-on Configuration tab, then restart the add-on.</p>
     {{end}}
@@ -99,6 +110,18 @@
   </section>
 
   <section>
+    <h2>Telegram</h2>
+    <div class="worker">
+      <span class="mark {{if .Telegram.Enabled}}ok{{else}}pending{{end}}">{{if .Telegram.Enabled}}&check;{{else}}&#9679;{{end}}</span>
+      <span>
+        {{.Telegram.Detail}}<br>
+        <span class="worker-detail">{{.PendingCount}} confirmation(s) awaiting a reply</span>
+      </span>
+    </div>
+    {{if .Telegram.Err}}<p class="error">{{.Telegram.Err}}</p>{{end}}
+  </section>
+
+  <section>
     <h2>Current period</h2>
     <dl>
       <dt>Local time</dt><dd>{{.LocalTime}} <span class="check-detail">({{.Timezone}})</span></dd>
@@ -111,7 +134,33 @@
     </dl>
   </section>
 
-  <footer>Uploads, Drive archiving and WhatsApp delivery arrive in the next milestones.</footer>
+  <section>
+    <h2>Archived receipts</h2>
+    {{if .Receipts}}
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Period</th><th>File</th><th>Archived</th><th>Delivered</th><th>Status</th></tr>
+        </thead>
+        <tbody>
+          {{range .Receipts}}
+          <tr>
+            <td>{{.Label}}<br><span class="worker-detail">{{.Period}}</span></td>
+            <td>{{if .DriveURL}}<a href="{{.DriveURL}}" target="_blank" rel="noopener">{{.FileName}}</a>{{else}}{{.FileName}}{{end}}<br><span class="worker-detail">{{.Size}}</span></td>
+            <td>{{.ArchivedAt}}</td>
+            <td>{{.Delivered}}</td>
+            <td>{{.Status}}{{if .Error}}<br><span class="error">{{.Error}}</span>{{end}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <p class="empty">Nothing archived yet. Send a receipt to the Telegram group to get started.</p>
+    {{end}}
+  </section>
+
+  <footer>Google Drive archiving and WhatsApp delivery arrive in the next milestones.</footer>
 </main>
 </body>
 </html>{{end}}

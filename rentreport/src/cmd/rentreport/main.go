@@ -1,8 +1,7 @@
 // Command rentreport is the Home Assistant add-on entrypoint.
 //
-// This milestone only loads the add-on options and serves the Ingress status
-// panel; Telegram intake, Google Drive archiving and WhatsApp delivery are
-// added on top of it.
+// It wires the Telegram worker and the Ingress panel together and keeps them
+// running until the Supervisor stops the add-on.
 package main
 
 import (
@@ -12,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -19,8 +20,11 @@ import (
 	// system carrying tzdata. Receipt periods are computed in local time.
 	_ "time/tzdata"
 
+	"rentreport/internal/bot"
 	"rentreport/internal/config"
 	"rentreport/internal/period"
+	"rentreport/internal/store"
+	"rentreport/internal/telegram"
 	"rentreport/internal/web"
 )
 
@@ -37,6 +41,7 @@ const shutdownTimeout = 5 * time.Second
 const (
 	envOptionsPath = "RENTREPORT_OPTIONS"
 	envIngressAddr = "RENTREPORT_ADDR"
+	envDataDir     = "RENTREPORT_DATA"
 )
 
 func main() {
@@ -60,20 +65,29 @@ func run() error {
 
 	logStartup(log, cfg)
 
+	dataDir := envOr(envDataDir, config.DataDir)
+	state, err := store.Open(filepath.Join(dataDir, "state.json"))
+	if err != nil {
+		return err
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	addr := envOr(envIngressAddr, defaultIngressAddr)
+	runtime := web.NewRuntime()
+
+	var workers sync.WaitGroup
+	startTelegram(ctx, &workers, log, cfg, state, runtime)
 
 	server := &http.Server{
-		Addr:              addr,
-		Handler:           web.New(cfg, version, log).Handler(),
+		Addr:              envOr(envIngressAddr, defaultIngressAddr),
+		Handler:           web.New(cfg, state, runtime, version, log).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	serverErr := make(chan error, 1)
 	go func() {
-		log.Info("ingress panel listening", "addr", addr)
+		log.Info("ingress panel listening", "addr", server.Addr)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErr <- err
 			return
@@ -94,9 +108,48 @@ func run() error {
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		log.Warn("ingress panel did not shut down cleanly", "error", err)
 	}
+	workers.Wait()
 
 	log.Info("rentreport stopped")
 	return nil
+}
+
+// startTelegram launches the Telegram worker when a token is configured. A
+// fatal worker error is surfaced on the panel rather than taking the add-on
+// down, so the user can still read what went wrong.
+func startTelegram(ctx context.Context, workers *sync.WaitGroup, log *slog.Logger, cfg *config.Config, state *store.Store, runtime *web.Runtime) {
+	if cfg.TelegramToken == "" {
+		log.Warn("telegram_token is not set, the Telegram worker stays idle")
+		runtime.SetTelegram(web.WorkerState{Detail: "disabled, no bot token configured"})
+		return
+	}
+
+	worker := bot.New(bot.Options{
+		Client: telegram.New(cfg.TelegramToken),
+		Config: cfg,
+		Store:  state,
+		Logger: log.With("worker", "telegram"),
+		OnConnect: func(user *telegram.User) {
+			runtime.SetTelegram(web.WorkerState{
+				Enabled: true,
+				Detail:  "connected as @" + user.Username,
+			})
+		},
+	})
+
+	runtime.SetTelegram(web.WorkerState{Detail: "connecting"})
+
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+
+		if err := worker.Run(ctx); err != nil {
+			log.Error("telegram worker stopped", "error", err)
+			runtime.SetTelegram(web.WorkerState{Detail: "stopped", Err: err.Error()})
+			return
+		}
+		runtime.SetTelegram(web.WorkerState{Detail: "stopped"})
+	}()
 }
 
 func envOr(name, fallback string) string {

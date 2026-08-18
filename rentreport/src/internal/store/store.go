@@ -1,0 +1,292 @@
+// Package store persists the add-on state to /data so that pending
+// confirmations and the receipt history survive restarts and updates.
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+	"time"
+)
+
+// maxReceipts caps the history. Rent produces about twelve entries a year, so
+// this keeps many years while bounding the file size.
+const maxReceipts = 500
+
+// Status describes how far a receipt got through the pipeline.
+type Status string
+
+const (
+	// StatusArchived means the file reached Google Drive but was not
+	// delivered over WhatsApp.
+	StatusArchived Status = "archived"
+	// StatusDelivered means the whole pipeline succeeded.
+	StatusDelivered Status = "delivered"
+	// StatusFailed means the receipt never reached Drive.
+	StatusFailed Status = "failed"
+)
+
+// Pending is a receipt waiting for the user to confirm it in Telegram.
+type Pending struct {
+	ID          string    `json:"id"`
+	ChatID      int64     `json:"chat_id"`
+	SourceMsgID int64     `json:"source_message_id"`
+	PromptMsgID int64     `json:"prompt_message_id"`
+	FileID      string    `json:"file_id"`
+	FileName    string    `json:"file_name"`
+	MIMEType    string    `json:"mime_type"`
+	Kind        string    `json:"kind"`
+	Size        int64     `json:"size"`
+	Period      string    `json:"period"`
+	RequestedBy string    `json:"requested_by"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// Receipt is one archived rent receipt.
+type Receipt struct {
+	Period      string     `json:"period"`
+	FileName    string     `json:"file_name"`
+	MIMEType    string     `json:"mime_type"`
+	Size        int64      `json:"size"`
+	DriveFileID string     `json:"drive_file_id,omitempty"`
+	DriveURL    string     `json:"drive_url,omitempty"`
+	ArchivedAt  time.Time  `json:"archived_at"`
+	DeliveredAt *time.Time `json:"delivered_at,omitempty"`
+	Status      Status     `json:"status"`
+	Error       string     `json:"error,omitempty"`
+}
+
+type state struct {
+	// UpdateOffset is the next Telegram update ID to request. Persisting it
+	// means a restart resumes exactly where polling stopped instead of
+	// replaying or dropping messages.
+	UpdateOffset int64              `json:"update_offset"`
+	Pending      map[string]Pending `json:"pending"`
+	Receipts     []Receipt          `json:"receipts"`
+}
+
+// Store is a small JSON backed state file guarded by a mutex.
+type Store struct {
+	path  string
+	mu    sync.Mutex
+	state state
+}
+
+// Open loads the state file, creating an empty one when it does not exist.
+func Open(path string) (*Store, error) {
+	s := &Store{
+		path:  path,
+		state: state{Pending: map[string]Pending{}},
+	}
+
+	data, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return s, nil
+	case err != nil:
+		return nil, fmt.Errorf("reading state file: %w", err)
+	}
+
+	if err := json.Unmarshal(data, &s.state); err != nil {
+		return nil, fmt.Errorf("parsing state file: %w", err)
+	}
+	if s.state.Pending == nil {
+		s.state.Pending = map[string]Pending{}
+	}
+	return s, nil
+}
+
+// save writes the state atomically so a crash mid-write cannot truncate it.
+// The caller must hold the mutex.
+func (s *Store) save() error {
+	data, err := json.MarshalIndent(s.state, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encoding state: %w", err)
+	}
+
+	dir := filepath.Dir(s.path)
+	temp, err := os.CreateTemp(dir, ".state-*.json")
+	if err != nil {
+		return fmt.Errorf("creating temporary state file: %w", err)
+	}
+	tempName := temp.Name()
+
+	if _, err := temp.Write(data); err != nil {
+		temp.Close()
+		os.Remove(tempName)
+		return fmt.Errorf("writing temporary state file: %w", err)
+	}
+	if err := temp.Close(); err != nil {
+		os.Remove(tempName)
+		return fmt.Errorf("closing temporary state file: %w", err)
+	}
+	if err := os.Rename(tempName, s.path); err != nil {
+		os.Remove(tempName)
+		return fmt.Errorf("replacing state file: %w", err)
+	}
+	return nil
+}
+
+// PutPending stores or replaces a pending confirmation.
+func (s *Store) PutPending(p Pending) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.state.Pending[p.ID] = p
+	return s.save()
+}
+
+// Pending returns a pending confirmation by ID.
+func (s *Store) Pending(id string) (Pending, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	p, ok := s.state.Pending[id]
+	return p, ok
+}
+
+// LatestPending returns the most recent pending confirmation of a chat, which
+// is what a bare command such as /period applies to.
+func (s *Store) LatestPending(chatID int64) (Pending, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var latest Pending
+	found := false
+	for _, p := range s.state.Pending {
+		if p.ChatID != chatID {
+			continue
+		}
+		if !found || p.CreatedAt.After(latest.CreatedAt) {
+			latest, found = p, true
+		}
+	}
+	return latest, found
+}
+
+// DeletePending removes a pending confirmation.
+func (s *Store) DeletePending(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, ok := s.state.Pending[id]; !ok {
+		return nil
+	}
+	delete(s.state.Pending, id)
+	return s.save()
+}
+
+// PrunePending drops confirmations older than maxAge and reports how many were
+// removed. Telegram buttons of an abandoned prompt would otherwise linger
+// forever.
+func (s *Store) PrunePending(maxAge time.Duration, now time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	removed := 0
+	for id, p := range s.state.Pending {
+		if now.Sub(p.CreatedAt) > maxAge {
+			delete(s.state.Pending, id)
+			removed++
+		}
+	}
+	if removed == 0 {
+		return 0, nil
+	}
+	return removed, s.save()
+}
+
+// PendingCount returns how many confirmations are open.
+func (s *Store) PendingCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return len(s.state.Pending)
+}
+
+// AddReceipt appends a receipt to the history, replacing any previous entry
+// for the same period.
+func (s *Store) AddReceipt(r Receipt) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	replaced := false
+	for i := range s.state.Receipts {
+		if s.state.Receipts[i].Period == r.Period {
+			s.state.Receipts[i] = r
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		s.state.Receipts = append(s.state.Receipts, r)
+	}
+
+	sort.Slice(s.state.Receipts, func(i, j int) bool {
+		return s.state.Receipts[i].Period > s.state.Receipts[j].Period
+	})
+	if len(s.state.Receipts) > maxReceipts {
+		s.state.Receipts = s.state.Receipts[:maxReceipts]
+	}
+	return s.save()
+}
+
+// Receipts returns the history, most recent period first.
+func (s *Store) Receipts() []Receipt {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	out := make([]Receipt, len(s.state.Receipts))
+	copy(out, s.state.Receipts)
+	return out
+}
+
+// ReceiptFor returns the receipt already archived for a period, if any.
+func (s *Store) ReceiptFor(period string) (Receipt, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, r := range s.state.Receipts {
+		if r.Period == period {
+			return r, true
+		}
+	}
+	return Receipt{}, false
+}
+
+// LatestReceipt returns the most recent receipt by period.
+func (s *Store) LatestReceipt() (Receipt, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(s.state.Receipts) == 0 {
+		return Receipt{}, false
+	}
+	return s.state.Receipts[0], true
+}
+
+// UpdateOffset returns the next Telegram update ID to request. Zero means the
+// add-on has never polled, in which case the caller should skip the backlog.
+func (s *Store) UpdateOffset() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.state.UpdateOffset
+}
+
+// SetUpdateOffset records how far polling got.
+func (s *Store) SetUpdateOffset(offset int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if offset <= s.state.UpdateOffset {
+		return nil
+	}
+	s.state.UpdateOffset = offset
+	return s.save()
+}

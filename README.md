@@ -53,13 +53,20 @@ go build ./cmd/rentreport
 To run it outside Home Assistant, point it at a hand-written options file:
 
 ```sh
-RENTREPORT_OPTIONS=./options.json RENTREPORT_ADDR=127.0.0.1:8099 ./rentreport
+RENTREPORT_OPTIONS=./options.json \
+RENTREPORT_ADDR=127.0.0.1:8099 \
+RENTREPORT_DATA=./devdata \
+  ./rentreport
 ```
+
+Telegram uses long polling, so a real bot token works from a laptop with no
+open ports and no public URL. Point `telegram_chat_id` at a throwaway group to
+try the flow before installing anything on the Pi.
 
 ## Roadmap
 
 - [x] Add-on skeleton, options loading and validation, Ingress status panel
-- [ ] Telegram intake: photos, image files, PDFs, commands, confirmation flow
+- [x] Telegram intake: photos, image files, PDFs, commands, confirmation flow
 - [ ] Google Drive: OAuth authorization, folder tree, uploads
 - [ ] WhatsApp: device linking via QR, image and document delivery
 - [ ] MQTT entities and the receipt list in the panel

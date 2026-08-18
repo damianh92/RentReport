@@ -1,0 +1,441 @@
+package bot
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"rentreport/internal/config"
+	"rentreport/internal/store"
+	"rentreport/internal/telegram"
+)
+
+const testChatID int64 = -1001234567890
+
+// fakeTelegram is a stand-in for the Bot API that records every call.
+type fakeTelegram struct {
+	mu        sync.Mutex
+	calls     map[string][]map[string]any
+	messages  int64
+	fileData  []byte
+	downloads int
+}
+
+func newFakeTelegram(fileData []byte) *fakeTelegram {
+	return &fakeTelegram{calls: map[string][]map[string]any{}, fileData: fileData}
+}
+
+func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/")
+
+	if strings.HasPrefix(path, "file/") {
+		f.mu.Lock()
+		f.downloads++
+		f.mu.Unlock()
+		w.Write(f.fileData)
+		return
+	}
+
+	_, method, _ := strings.Cut(path, "/")
+
+	payload := map[string]any{}
+	_ = json.NewDecoder(r.Body).Decode(&payload)
+
+	f.mu.Lock()
+	f.calls[method] = append(f.calls[method], payload)
+	f.messages++
+	messageID := f.messages
+	f.mu.Unlock()
+
+	var result any = true
+	switch method {
+	case "getMe":
+		result = telegram.User{ID: 42, IsBot: true, Username: "rentbot"}
+	case "sendMessage":
+		result = telegram.Message{MessageID: messageID, Chat: telegram.Chat{ID: testChatID, Type: "supergroup"}}
+	case "getFile":
+		result = telegram.File{FileID: "file-1", FilePath: "documents/file_1.bin", FileSize: int64(len(f.fileData))}
+	case "getUpdates":
+		result = []telegram.Update{}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
+}
+
+func (f *fakeTelegram) callsTo(method string) []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	out := make([]map[string]any, len(f.calls[method]))
+	copy(out, f.calls[method])
+	return out
+}
+
+func (f *fakeTelegram) lastCall(t *testing.T, method string) map[string]any {
+	t.Helper()
+
+	calls := f.callsTo(method)
+	if len(calls) == 0 {
+		t.Fatalf("expected at least one call to %s", method)
+	}
+	return calls[len(calls)-1]
+}
+
+func (f *fakeTelegram) downloadCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.downloads
+}
+
+// newTestBot wires a Bot against the fake API with a pinned clock.
+func newTestBot(t *testing.T, fake *fakeTelegram, now time.Time) (*Bot, *store.Store) {
+	t.Helper()
+
+	dir := t.TempDir()
+	optionsPath := filepath.Join(dir, "options.json")
+	options := `{
+		"telegram_token": "test-token",
+		"telegram_chat_id": ` + strconv.FormatInt(testChatID, 10) + `,
+		"drive_folder_name": "Rent Receipts",
+		"filename_template": "{YYYY}-{MM} - Rent",
+		"whatsapp_recipient": "+5491122334455",
+		"whatsapp_caption": "Comprobante de {MONTH} {YYYY}",
+		"rollover_day": 28,
+		"timezone": "America/Argentina/Buenos_Aires",
+		"locale": "es",
+		"log_level": "error"
+	}`
+	if err := os.WriteFile(optionsPath, []byte(options), 0o600); err != nil {
+		t.Fatalf("writing options: %v", err)
+	}
+
+	cfg, err := config.Load(optionsPath)
+	if err != nil {
+		t.Fatalf("loading config: %v", err)
+	}
+
+	st, err := store.Open(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatalf("opening store: %v", err)
+	}
+
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+
+	b := New(Options{
+		Client: telegram.New("test-token", telegram.WithAPIBase(server.URL)),
+		Config: cfg,
+		Store:  st,
+		Now:    func() time.Time { return now },
+	})
+	return b, st
+}
+
+func photoUpdate(updateID int64) telegram.Update {
+	return telegram.Update{
+		UpdateID: updateID,
+		Message: &telegram.Message{
+			MessageID: 100,
+			From:      &telegram.User{ID: 7, FirstName: "Damian"},
+			Chat:      telegram.Chat{ID: testChatID, Type: "supergroup"},
+			Photo: []telegram.PhotoSize{
+				{FileID: "small", FileSize: 1000, Width: 90, Height: 120},
+				{FileID: "large", FileSize: 250000, Width: 900, Height: 1200},
+			},
+		},
+	}
+}
+
+func callbackUpdate(updateID int64, data string) telegram.Update {
+	return telegram.Update{
+		UpdateID: updateID,
+		CallbackQuery: &telegram.CallbackQuery{
+			ID:   "cb-1",
+			From: &telegram.User{ID: 7, FirstName: "Damian"},
+			Data: data,
+			Message: &telegram.Message{
+				MessageID: 1,
+				Chat:      telegram.Chat{ID: testChatID, Type: "supergroup"},
+			},
+		},
+	}
+}
+
+func text(t *testing.T, call map[string]any) string {
+	t.Helper()
+
+	value, ok := call["text"].(string)
+	if !ok {
+		t.Fatalf("call has no text field: %v", call)
+	}
+	return value
+}
+
+// TestReceiptFlow walks a photo through confirmation, a period change and the
+// confirm button, which is the whole Telegram milestone end to end.
+func TestReceiptFlow(t *testing.T) {
+	ctx := context.Background()
+	// 5 September is before the rollover day, so the receipt covers September.
+	now := time.Date(2026, time.September, 5, 10, 0, 0, 0, time.UTC)
+
+	fake := newFakeTelegram([]byte("pretend this is a scanned receipt"))
+	b, st := newTestBot(t, fake, now)
+
+	// A photo arrives and the bot asks for confirmation.
+	b.handleUpdate(ctx, photoUpdate(1))
+
+	prompt := fake.lastCall(t, "sendMessage")
+	promptText := text(t, prompt)
+	for _, want := range []string{"septiembre 2026", "2026-09 - Rent.jpg", "Rent Receipts/2026", "+5491122334455", "Damian"} {
+		if !strings.Contains(promptText, want) {
+			t.Errorf("confirmation prompt is missing %q:\n%s", want, promptText)
+		}
+	}
+	if prompt["reply_markup"] == nil {
+		t.Error("confirmation prompt has no inline keyboard")
+	}
+	if prompt["reply_to_message_id"] != float64(100) {
+		t.Errorf("prompt should reply to the receipt, got %v", prompt["reply_to_message_id"])
+	}
+
+	pending, found := st.LatestPending(testChatID)
+	if !found {
+		t.Fatal("the receipt was not stored as pending")
+	}
+	if pending.Period != "2026-09" {
+		t.Errorf("pending period = %s, want 2026-09", pending.Period)
+	}
+	// The largest rendition of the photo must be the one archived.
+	if pending.FileID != "large" {
+		t.Errorf("pending file ID = %s, want the largest photo", pending.FileID)
+	}
+
+	// The user moves the period one month forward.
+	b.handleUpdate(ctx, callbackUpdate(2, "sh:"+pending.ID+":1"))
+
+	shifted, found := st.LatestPending(testChatID)
+	if !found {
+		t.Fatal("the pending receipt disappeared after shifting the period")
+	}
+	if shifted.Period != "2026-10" {
+		t.Errorf("shifted period = %s, want 2026-10", shifted.Period)
+	}
+	if shifted.FileName != "2026-10 - Rent.jpg" {
+		t.Errorf("shifted file name = %s, want 2026-10 - Rent.jpg", shifted.FileName)
+	}
+
+	edited := text(t, fake.lastCall(t, "editMessageText"))
+	if !strings.Contains(edited, "octubre 2026") {
+		t.Errorf("refreshed prompt does not show the new period:\n%s", edited)
+	}
+
+	// The user confirms.
+	b.handleUpdate(ctx, callbackUpdate(3, "ok:"+shifted.ID))
+
+	if fake.downloadCount() != 1 {
+		t.Errorf("expected exactly one file download, got %d", fake.downloadCount())
+	}
+	if _, stillPending := st.Pending(shifted.ID); stillPending {
+		t.Error("the confirmation should be cleared once it is acted on")
+	}
+
+	final := text(t, fake.lastCall(t, "editMessageText"))
+	if !strings.Contains(final, "2026-10 - Rent.jpg") || !strings.Contains(final, "not wired up yet") {
+		t.Errorf("final message should report the download and the missing Drive stage:\n%s", final)
+	}
+	if len(fake.callsTo("answerCallbackQuery")) != 2 {
+		t.Errorf("every button press must be acknowledged, got %d", len(fake.callsTo("answerCallbackQuery")))
+	}
+}
+
+// TestConfirmIsIdempotent guards against a double tap running the pipeline
+// twice, which would upload and send the receipt to the landlord twice.
+func TestConfirmIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, time.September, 5, 10, 0, 0, 0, time.UTC)
+
+	fake := newFakeTelegram([]byte("receipt"))
+	b, st := newTestBot(t, fake, now)
+
+	b.handleUpdate(ctx, photoUpdate(1))
+	pending, _ := st.LatestPending(testChatID)
+
+	b.handleUpdate(ctx, callbackUpdate(2, "ok:"+pending.ID))
+	b.handleUpdate(ctx, callbackUpdate(3, "ok:"+pending.ID))
+
+	if fake.downloadCount() != 1 {
+		t.Errorf("the pipeline ran %d times, want exactly 1", fake.downloadCount())
+	}
+}
+
+func TestCancelLeavesNothingBehind(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, time.September, 5, 10, 0, 0, 0, time.UTC)
+
+	fake := newFakeTelegram([]byte("receipt"))
+	b, st := newTestBot(t, fake, now)
+
+	b.handleUpdate(ctx, photoUpdate(1))
+	pending, _ := st.LatestPending(testChatID)
+
+	b.handleUpdate(ctx, callbackUpdate(2, "no:"+pending.ID))
+
+	if st.PendingCount() != 0 {
+		t.Error("cancelling should clear the pending confirmation")
+	}
+	if fake.downloadCount() != 0 {
+		t.Error("cancelling must not download anything")
+	}
+	if final := text(t, fake.lastCall(t, "editMessageText")); !strings.Contains(final, "Cancelled") {
+		t.Errorf("cancel message = %q", final)
+	}
+}
+
+// TestUnauthorizedChatIgnored is the guard that keeps a stranger who finds the
+// bot from pushing receipts into the landlord's WhatsApp.
+func TestUnauthorizedChatIgnored(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, time.September, 5, 10, 0, 0, 0, time.UTC)
+
+	fake := newFakeTelegram([]byte("receipt"))
+	b, st := newTestBot(t, fake, now)
+
+	intruder := photoUpdate(1)
+	intruder.Message.Chat.ID = 999
+
+	b.handleUpdate(ctx, intruder)
+
+	if st.PendingCount() != 0 {
+		t.Error("a receipt from an unauthorized chat must be ignored")
+	}
+	if calls := fake.callsTo("sendMessage"); len(calls) != 0 {
+		t.Errorf("the bot must not answer an unauthorized chat, sent %d messages", len(calls))
+	}
+}
+
+func TestPeriodCommandOverridesPendingReceipt(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, time.September, 5, 10, 0, 0, 0, time.UTC)
+
+	fake := newFakeTelegram([]byte("receipt"))
+	b, st := newTestBot(t, fake, now)
+
+	b.handleUpdate(ctx, photoUpdate(1))
+
+	command := telegram.Update{
+		UpdateID: 2,
+		Message: &telegram.Message{
+			MessageID: 101,
+			From:      &telegram.User{ID: 7, FirstName: "Damian"},
+			Chat:      telegram.Chat{ID: testChatID, Type: "supergroup"},
+			Text:      "/period@rentbot 2026-07",
+		},
+	}
+	b.handleUpdate(ctx, command)
+
+	pending, found := st.LatestPending(testChatID)
+	if !found {
+		t.Fatal("the pending receipt disappeared")
+	}
+	if pending.Period != "2026-07" {
+		t.Errorf("period = %s, want 2026-07", pending.Period)
+	}
+	if pending.FileName != "2026-07 - Rent.jpg" {
+		t.Errorf("file name = %s, want 2026-07 - Rent.jpg", pending.FileName)
+	}
+}
+
+func TestUnsupportedFileIsRejected(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, time.September, 5, 10, 0, 0, 0, time.UTC)
+
+	fake := newFakeTelegram([]byte("receipt"))
+	b, st := newTestBot(t, fake, now)
+
+	update := telegram.Update{
+		UpdateID: 1,
+		Message: &telegram.Message{
+			MessageID: 100,
+			From:      &telegram.User{ID: 7, FirstName: "Damian"},
+			Chat:      telegram.Chat{ID: testChatID, Type: "supergroup"},
+			Document: &telegram.Document{
+				FileID:   "doc-1",
+				FileName: "notes.txt",
+				MimeType: "text/plain",
+				FileSize: 120,
+			},
+		},
+	}
+	b.handleUpdate(ctx, update)
+
+	if st.PendingCount() != 0 {
+		t.Error("an unsupported file must not create a pending confirmation")
+	}
+	if reply := text(t, fake.lastCall(t, "sendMessage")); !strings.Contains(reply, "cannot archive") {
+		t.Errorf("reply = %q", reply)
+	}
+}
+
+func TestPDFIsAcceptedAsDocument(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, time.September, 5, 10, 0, 0, 0, time.UTC)
+
+	fake := newFakeTelegram([]byte("%PDF-1.7"))
+	b, st := newTestBot(t, fake, now)
+
+	update := telegram.Update{
+		UpdateID: 1,
+		Message: &telegram.Message{
+			MessageID: 100,
+			From:      &telegram.User{ID: 7, FirstName: "Damian"},
+			Chat:      telegram.Chat{ID: testChatID, Type: "supergroup"},
+			Document: &telegram.Document{
+				FileID:   "doc-1",
+				FileName: "comprobante.pdf",
+				MimeType: "application/pdf",
+				FileSize: 245000,
+			},
+		},
+	}
+	b.handleUpdate(ctx, update)
+
+	pending, found := st.LatestPending(testChatID)
+	if !found {
+		t.Fatal("the PDF was not accepted")
+	}
+	if pending.Kind != string(KindPDF) {
+		t.Errorf("kind = %s, want %s", pending.Kind, KindPDF)
+	}
+	if pending.FileName != "2026-09 - Rent.pdf" {
+		t.Errorf("file name = %s, want 2026-09 - Rent.pdf", pending.FileName)
+	}
+}
+
+// TestExpiredConfirmationIsHandled covers the button of a prompt whose pending
+// entry was pruned, which happens after a restart plus a day of silence.
+func TestExpiredConfirmationIsHandled(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, time.September, 5, 10, 0, 0, 0, time.UTC)
+
+	fake := newFakeTelegram([]byte("receipt"))
+	b, _ := newTestBot(t, fake, now)
+
+	b.handleUpdate(ctx, callbackUpdate(1, "ok:deadbeef"))
+
+	if fake.downloadCount() != 0 {
+		t.Error("an expired confirmation must not download anything")
+	}
+	if edited := text(t, fake.lastCall(t, "editMessageText")); !strings.Contains(edited, "no longer active") {
+		t.Errorf("edited message = %q", edited)
+	}
+}

@@ -1,0 +1,74 @@
+package bot
+
+import (
+	"context"
+	"errors"
+)
+
+// Kind is the sort of file a receipt is, which decides how it is delivered
+// over WhatsApp: images get a preview, PDFs are sent as documents.
+type Kind string
+
+const (
+	// KindImage is a photo or an image file.
+	KindImage Kind = "image"
+	// KindPDF is a PDF document.
+	KindPDF Kind = "pdf"
+)
+
+// Attachment is a downloaded receipt ready to be archived and delivered.
+type Attachment struct {
+	Kind     Kind
+	FileName string
+	MIMEType string
+	Data     []byte
+}
+
+// ArchiveResult identifies a receipt stored in Google Drive.
+type ArchiveResult struct {
+	FileID string
+	URL    string
+}
+
+// Archiver stores a receipt in Google Drive. Implemented in a later milestone.
+type Archiver interface {
+	// Available reports whether the archiver can run right now.
+	Available() bool
+	// Archive uploads the attachment under the given rent period.
+	Archive(ctx context.Context, period string, attachment Attachment) (ArchiveResult, error)
+}
+
+// Messenger forwards a receipt over WhatsApp. Implemented in a later
+// milestone.
+type Messenger interface {
+	// Available reports whether the WhatsApp session is linked and usable.
+	Available() bool
+	// Send delivers the attachment to the recipient with the given caption.
+	Send(ctx context.Context, recipient, caption string, attachment Attachment) error
+}
+
+// ErrNotWired is returned by the placeholder implementations that stand in for
+// milestones that are not built yet.
+var ErrNotWired = errors.New("not wired up yet")
+
+// UnwiredArchiver is the placeholder used until Google Drive is implemented.
+type UnwiredArchiver struct{}
+
+// Available always reports false.
+func (UnwiredArchiver) Available() bool { return false }
+
+// Archive always fails with ErrNotWired.
+func (UnwiredArchiver) Archive(context.Context, string, Attachment) (ArchiveResult, error) {
+	return ArchiveResult{}, ErrNotWired
+}
+
+// UnwiredMessenger is the placeholder used until WhatsApp is implemented.
+type UnwiredMessenger struct{}
+
+// Available always reports false.
+func (UnwiredMessenger) Available() bool { return false }
+
+// Send always fails with ErrNotWired.
+func (UnwiredMessenger) Send(context.Context, string, string, Attachment) error {
+	return ErrNotWired
+}
