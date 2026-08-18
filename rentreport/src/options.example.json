@@ -1,0 +1,14 @@
+{
+  "telegram_token": "PASTE_YOUR_BOTFATHER_TOKEN_HERE",
+  "telegram_chat_id": 0,
+  "google_client_id": "",
+  "google_client_secret": "",
+  "drive_folder_name": "Rent Receipts",
+  "filename_template": "{YYYY}-{MM} - Rent",
+  "whatsapp_recipient": "+549XXXXXXXXXX",
+  "whatsapp_caption": "Comprobante de alquiler de {MONTH} {YYYY}",
+  "rollover_day": 28,
+  "timezone": "America/Argentina/Buenos_Aires",
+  "locale": "es",
+  "log_level": "debug"
+}

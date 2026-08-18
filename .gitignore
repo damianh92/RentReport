@@ -10,3 +10,6 @@ options.json
 .idea/
 .vscode/
 .DS_Store
+
+# Local development state
+devdata/
