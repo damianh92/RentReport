@@ -28,6 +28,7 @@ import (
 	"rentreport/internal/store"
 	"rentreport/internal/telegram"
 	"rentreport/internal/web"
+	"rentreport/internal/whatsapp"
 )
 
 // version is overridden at build time with the add-on version.
@@ -92,19 +93,32 @@ func run() error {
 	log.Info("google drive stage",
 		"configured", googleAuth.Configured(), "authorized", googleAuth.Authorized())
 
+	notify := &notifier{log: log}
+	messenger := whatsapp.New(whatsapp.Options{
+		Path:       filepath.Join(dataDir, "whatsapp.db"),
+		DeviceName: "RentReport",
+		Logger:     log.With("component", "whatsapp"),
+		OnStatus:   notify.onStatus,
+	})
+
 	var workers sync.WaitGroup
-	startTelegram(ctx, &workers, log, cfg, state, runtime, archiver)
+	worker := startTelegram(ctx, &workers, log, cfg, state, runtime, archiver, messenger)
+	if worker != nil {
+		notify.setSender(func(text string) { worker.Notify(ctx, text) })
+	}
+	startWhatsApp(ctx, &workers, log, messenger)
 
 	server := &http.Server{
 		Addr: envOr(envIngressAddr, defaultIngressAddr),
 		Handler: web.New(web.Options{
-			Config:  cfg,
-			Store:   state,
-			Runtime: runtime,
-			Google:  googleAuth,
-			Drive:   archiver,
-			Version: version,
-			Logger:  log,
+			Config:   cfg,
+			Store:    state,
+			Runtime:  runtime,
+			Google:   googleAuth,
+			Drive:    archiver,
+			WhatsApp: messenger,
+			Version:  version,
+			Logger:   log,
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -141,19 +155,20 @@ func run() error {
 // startTelegram launches the Telegram worker when a token is configured. A
 // fatal worker error is surfaced on the panel rather than taking the add-on
 // down, so the user can still read what went wrong.
-func startTelegram(ctx context.Context, workers *sync.WaitGroup, log *slog.Logger, cfg *config.Config, state *store.Store, runtime *web.Runtime, archiver bot.Archiver) {
+func startTelegram(ctx context.Context, workers *sync.WaitGroup, log *slog.Logger, cfg *config.Config, state *store.Store, runtime *web.Runtime, archiver bot.Archiver, messenger bot.Messenger) *bot.Bot {
 	if cfg.TelegramToken == "" {
 		log.Warn("telegram_token is not set, the Telegram worker stays idle")
 		runtime.SetTelegram(web.WorkerState{Detail: "disabled, no bot token configured"})
-		return
+		return nil
 	}
 
 	worker := bot.New(bot.Options{
-		Client:   telegram.New(cfg.TelegramToken),
-		Config:   cfg,
-		Store:    state,
-		Archiver: archiver,
-		Logger:   log.With("worker", "telegram"),
+		Client:    telegram.New(cfg.TelegramToken),
+		Config:    cfg,
+		Store:     state,
+		Archiver:  archiver,
+		Messenger: messenger,
+		Logger:    log.With("worker", "telegram"),
 		OnConnect: func(user *telegram.User) {
 			runtime.SetTelegram(web.WorkerState{
 				Enabled: true,
@@ -175,6 +190,69 @@ func startTelegram(ctx context.Context, workers *sync.WaitGroup, log *slog.Logge
 		}
 		runtime.SetTelegram(web.WorkerState{Detail: "stopped"})
 	}()
+
+	return worker
+}
+
+// startWhatsApp runs the companion device session. Like the Telegram worker it
+// keeps its failures to itself: the panel reports them and the rest of the
+// add-on carries on.
+func startWhatsApp(ctx context.Context, workers *sync.WaitGroup, log *slog.Logger, messenger *whatsapp.Client) {
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+
+		if err := messenger.Run(ctx); err != nil {
+			log.Error("whatsapp session stopped", "error", err)
+		}
+	}()
+}
+
+// notifier forwards WhatsApp session trouble to Telegram. The bot is built
+// after the session, so the callback is filled in once it exists.
+type notifier struct {
+	log *slog.Logger
+
+	mu   sync.Mutex
+	send func(string)
+	last whatsapp.State
+}
+
+// setSender wires the notifier to the Telegram bot once it exists.
+func (n *notifier) setSender(send func(string)) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.send = send
+}
+
+// onStatus reports the changes worth waking the user for. A session that just
+// went offline is not one of them: it reconnects on its own.
+func (n *notifier) onStatus(status whatsapp.Status) {
+	n.log.Info("whatsapp session", "state", status.State, "detail", status.Detail, "error", status.Err)
+
+	n.mu.Lock()
+	previous, send := n.last, n.send
+	n.last = status.State
+	n.mu.Unlock()
+
+	if send == nil || status.State == previous {
+		return
+	}
+
+	switch status.State {
+	case whatsapp.StateNeedsLink:
+		if previous == whatsapp.StateLinked || previous == whatsapp.StateOffline {
+			send("WhatsApp is no longer linked: " + status.Detail +
+				"\n\nOpen the RentReport panel and scan the QR code. Receipts cannot be forwarded until then.")
+		}
+	case whatsapp.StateFailed:
+		send("The WhatsApp session needs attention: " + status.Detail + "\n" + status.Err)
+	case whatsapp.StateLinked:
+		if previous == whatsapp.StateNeedsLink {
+			send("WhatsApp is linked again. Receipts can be forwarded.")
+		}
+	}
 }
 
 func envOr(name, fallback string) string {

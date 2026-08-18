@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.4.0
+
+The pipeline is complete: a receipt confirmed on Telegram is archived in
+Google Drive and forwarded over WhatsApp from your own number.
+
+- WhatsApp through whatsmeow, linked as a companion device like WhatsApp Web.
+  No business account, no templates, no per-conversation fee. The session is
+  stored in `/data/whatsapp.db`; SQLite is the pure Go driver, so the binary
+  stays static and CGO free.
+- The panel shows the pairing QR code and reloads itself while one is on
+  screen, since WhatsApp rotates the code every few seconds. `/link` starts
+  the same flow from Telegram.
+- Images are sent as photos, with their dimensions and a preview thumbnail
+  built with the standard library. PDFs and anything undecodable go as
+  documents. PNG receipts are converted to JPEG.
+- A session that breaks — the phone unlinks the device, or WhatsApp closes it
+  — is reported on Telegram, not just in the log, and the panel offers a new
+  QR code straight away.
+- `/resend [YYYY-MM]` sends an archived receipt again by reading the bytes
+  back from Drive, so nothing is ever uploaded twice.
+- The recipient is checked against WhatsApp before the first send, so a
+  number that is not on WhatsApp is reported instead of silently swallowed.
+
 ## 0.3.0
 
 Google Drive archiving is live: a confirmed receipt is uploaded and the panel

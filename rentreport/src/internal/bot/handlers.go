@@ -98,9 +98,9 @@ func (b *Bot) handleCommand(ctx context.Context, msg *telegram.Message) {
 	case "cancel":
 		b.commandCancel(ctx, msg)
 	case "resend":
-		b.commandResend(ctx, msg)
+		b.commandResend(ctx, msg, args)
 	case "link":
-		b.reply(ctx, msg, "WhatsApp linking is not wired up yet. It arrives with the WhatsApp milestone.")
+		b.commandLink(ctx, msg)
 	default:
 		b.reply(ctx, msg, "I do not know that command. Send /help for the list.")
 	}
@@ -376,12 +376,130 @@ func (b *Bot) commandCancel(ctx context.Context, msg *telegram.Message) {
 	b.reply(ctx, msg, "Cancelled.")
 }
 
-func (b *Bot) commandResend(ctx context.Context, msg *telegram.Message) {
-	if _, found := b.store.LatestReceipt(); !found {
-		b.reply(ctx, msg, "No receipt has been archived yet.")
+// commandResend sends an archived receipt again without uploading anything a
+// second time: the bytes are read back from Drive.
+func (b *Bot) commandResend(ctx context.Context, msg *telegram.Message, args []string) {
+	receipt, ok := b.receiptToResend(ctx, msg, args)
+	if !ok {
 		return
 	}
-	b.reply(ctx, msg, "Resending needs the WhatsApp stage, which is not wired up yet.")
+
+	if !b.messenger.Available() {
+		b.reply(ctx, msg, reasonFor(b.messenger, "WhatsApp is not available."))
+		return
+	}
+	fetcher, ok := b.archiver.(Fetcher)
+	if !ok || receipt.DriveFileID == "" {
+		b.reply(ctx, msg, "That receipt is not in Drive, so there is nothing to read back. Send it again instead.")
+		return
+	}
+
+	b.reply(ctx, msg, fmt.Sprintf("Reading %s back from Drive …", receipt.FileName))
+
+	data, err := fetcher.Fetch(ctx, receipt.DriveFileID)
+	if err != nil {
+		b.log.Error("reading the receipt back from drive failed", "error", err, "period", receipt.Period)
+		b.reply(ctx, msg, "Could not read the receipt back from Drive:\n"+err.Error())
+		return
+	}
+
+	attachment := Attachment{
+		Kind:     kindOf(receipt.MIMEType),
+		FileName: receipt.FileName,
+		MIMEType: receipt.MIMEType,
+		Data:     data,
+	}
+
+	if err := b.messenger.Send(ctx, b.cfg.WhatsAppRecipient, b.captionFor(receipt.Period), attachment); err != nil {
+		b.log.Error("resending the receipt failed", "error", err, "period", receipt.Period)
+
+		receipt.Error = err.Error()
+		if addErr := b.store.AddReceipt(receipt); addErr != nil {
+			b.log.Warn("recording the receipt failed", "error", addErr)
+		}
+		b.reply(ctx, msg, "WhatsApp delivery failed:\n"+err.Error())
+		return
+	}
+
+	delivered := b.now()
+	receipt.DeliveredAt = &delivered
+	receipt.Status = store.StatusDelivered
+	receipt.Error = ""
+	if err := b.store.AddReceipt(receipt); err != nil {
+		b.log.Warn("recording the receipt failed", "error", err)
+	}
+	b.log.Info("receipt resent", "period", receipt.Period, "recipient", b.cfg.WhatsAppRecipient)
+
+	b.reply(ctx, msg, fmt.Sprintf("Sent %s to %s.", receipt.FileName, b.cfg.WhatsAppRecipient))
+}
+
+// receiptToResend picks the receipt /resend refers to: the one of the period
+// given as an argument, or the most recent one.
+func (b *Bot) receiptToResend(ctx context.Context, msg *telegram.Message, args []string) (store.Receipt, bool) {
+	if len(args) == 0 {
+		receipt, found := b.store.LatestReceipt()
+		if !found {
+			b.reply(ctx, msg, "No receipt has been archived yet.")
+			return store.Receipt{}, false
+		}
+		return receipt, true
+	}
+
+	target, err := period.Parse(args[0])
+	if err != nil {
+		b.reply(ctx, msg, fmt.Sprintf("%v. Use /resend YYYY-MM, or /resend on its own for the last one.", err))
+		return store.Receipt{}, false
+	}
+
+	receipt, found := b.store.ReceiptFor(target.String())
+	if !found {
+		b.reply(ctx, msg, fmt.Sprintf("No receipt was archived for %s.", target))
+		return store.Receipt{}, false
+	}
+	return receipt, true
+}
+
+// commandLink starts the WhatsApp pairing. The QR code itself can only be
+// shown on the panel: it has to be scanned by the phone this chat is on.
+func (b *Bot) commandLink(ctx context.Context, msg *telegram.Message) {
+	if b.messenger.Available() {
+		b.reply(ctx, msg, "WhatsApp is already linked. Unlink it from the RentReport panel first if you want to use another phone.")
+		return
+	}
+
+	linker, ok := b.messenger.(Linker)
+	if !ok {
+		b.reply(ctx, msg, reasonFor(b.messenger, "WhatsApp is not available."))
+		return
+	}
+
+	if err := linker.Link(); err != nil {
+		b.reply(ctx, msg, "Could not start the linking: "+err.Error())
+		return
+	}
+	b.reply(ctx, msg, "Open the RentReport panel in Home Assistant and scan the QR code with WhatsApp on your phone (Settings, Linked devices).")
+}
+
+// Notify sends an unprompted message to the configured chat. It is how a
+// broken WhatsApp session reaches the user instead of sitting in the log.
+func (b *Bot) Notify(ctx context.Context, text string) {
+	if b.cfg.TelegramChatID == 0 {
+		return
+	}
+	if _, err := b.client.SendMessage(ctx, telegram.SendMessageParams{
+		ChatID: b.cfg.TelegramChatID,
+		Text:   text,
+	}); err != nil {
+		b.log.Warn("sending a notification failed", "error", err)
+	}
+}
+
+// kindOf maps a stored MIME type back onto a pipeline kind.
+func kindOf(mimeType string) Kind {
+	if strings.EqualFold(mimeType, "application/pdf") {
+		return KindPDF
+	}
+	return KindImage
 }
 
 func (b *Bot) statusText() string {

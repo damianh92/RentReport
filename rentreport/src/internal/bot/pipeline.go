@@ -64,6 +64,19 @@ func reasonFor(stage any, fallback string) string {
 	return fallback
 }
 
+// Fetcher is implemented by an Archiver that can read a receipt back out of
+// the archive, which is what /resend needs: the bytes are not kept anywhere
+// once the pipeline is done with them.
+type Fetcher interface {
+	Fetch(ctx context.Context, fileID string) ([]byte, error)
+}
+
+// Linker is implemented by a Messenger whose session the user has to set up,
+// so /link can start it.
+type Linker interface {
+	Link() error
+}
+
 // ErrNotWired is returned by the placeholder implementations that stand in for
 // milestones that are not built yet.
 var ErrNotWired = errors.New("not wired up yet")

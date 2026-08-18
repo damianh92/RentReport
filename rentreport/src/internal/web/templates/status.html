@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+{{if .WhatsApp.Refresh}}<meta http-equiv="refresh" content="20; url={{.BasePath}}/">{{end}}
 <title>RentReport</title>
 <style>
   :root {
@@ -98,6 +99,10 @@
   details { margin-top: 14px; }
   summary { cursor: pointer; color: var(--muted); font-size: 0.9rem; }
   .authorize { display: inline-block; margin-bottom: 4px; font-weight: 600; }
+  .qr { margin-top: 14px; text-align: center; }
+  .qr img { width: 100%; max-width: 280px; height: auto; background: #ffffff;
+            padding: 12px; border-radius: 8px; }
+  .qr p { color: var(--muted); font-size: 0.85rem; margin: 8px 0 0; }
 </style>
 </head>
 <body>
@@ -116,7 +121,7 @@
 
   <section class="banner{{if .Ready}} ready{{end}}">
     {{if .Ready}}
-      <p><strong>Configuration complete.</strong> Receipts are received on Telegram and archived in Google Drive once you confirm them. WhatsApp delivery is not wired up yet, so a confirmed receipt stops after the upload.</p>
+      <p><strong>Configuration complete.</strong> A receipt you confirm on Telegram is archived in Google Drive and forwarded over WhatsApp.</p>
     {{else}}
       <p><strong>Setup incomplete.</strong> Fill in the missing options on the add-on Configuration tab, then restart the add-on.</p>
     {{end}}
@@ -190,6 +195,40 @@
   </section>
 
   <section>
+    <h2>WhatsApp</h2>
+    {{if not .WhatsApp.Enabled}}
+      <p class="empty">The WhatsApp session is not running.</p>
+    {{else}}
+      <div class="worker">
+        <span class="mark {{if .WhatsApp.Available}}ok{{else}}pending{{end}}">{{if .WhatsApp.Available}}&check;{{else}}&#9679;{{end}}</span>
+        <span>
+          {{.WhatsApp.Detail}}{{if .WhatsApp.Phone}} &middot; +{{.WhatsApp.Phone}}{{end}}<br>
+          <span class="worker-detail">
+            {{if .WhatsApp.Linked}}Receipts are sent from your own number, like WhatsApp Web.{{else}}Link your phone to forward receipts.{{end}}
+          </span>
+        </span>
+      </div>
+      {{if .WhatsApp.Err}}<p class="error">{{.WhatsApp.Err}}</p>{{end}}
+
+      {{if .WhatsApp.QR}}
+      <div class="qr">
+        <img src="{{.WhatsApp.QR}}" alt="WhatsApp pairing code" width="320" height="320">
+        <p>On your phone: WhatsApp &rarr; Settings &rarr; Linked devices &rarr; Link a device.<br>
+           The code rotates every few seconds; this page reloads on its own.</p>
+      </div>
+      {{end}}
+
+      <div class="actions">
+        {{if .WhatsApp.Linked}}
+        <form method="post" action="{{.BasePath}}/whatsapp/unlink"><button type="submit" class="secondary">Unlink this device</button></form>
+        {{else}}
+        <form method="post" action="{{.BasePath}}/whatsapp/link"><button type="submit">Show a pairing code</button></form>
+        {{end}}
+      </div>
+    {{end}}
+  </section>
+
+  <section>
     <h2>Current period</h2>
     <dl>
       <dt>Local time</dt><dd>{{.LocalTime}} <span class="check-detail">({{.Timezone}})</span></dd>
@@ -228,7 +267,7 @@
     {{end}}
   </section>
 
-  <footer>WhatsApp delivery arrives in the next milestone.</footer>
+  <footer>The MQTT entities arrive in the next milestone.</footer>
 </main>
 </body>
 </html>{{end}}

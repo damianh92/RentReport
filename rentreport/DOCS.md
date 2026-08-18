@@ -3,8 +3,8 @@
 Receive a rent receipt on Telegram, archive it in Google Drive under a
 date-based name, and forward it over WhatsApp from your personal number.
 
-Everything runs in a single static Go binary (no browser, no Node) so the
-add-on idles at roughly 50 MB of RAM on a Raspberry Pi 5.
+Everything runs in a single static Go binary — no browser, no Node — so the
+add-on idles at roughly 35 MB of RAM with the WhatsApp session up.
 
 ## Setup
 
@@ -86,14 +86,25 @@ does not revoke the access at Google — do that from
 
 ### 3. WhatsApp
 
-Open the RentReport panel and scan the QR code with
-**WhatsApp → Settings → Linked devices**. The add-on links as a companion
-device, exactly like WhatsApp Web, so messages are sent from your personal
-number.
+Open the RentReport panel. If no phone is linked it shows a QR code straight
+away; otherwise press **Show a pairing code**. Scan it with
+**WhatsApp → Settings → Linked devices → Link a device**.
 
-The session is stored in `/data` and survives restarts and add-on updates. It
-breaks if you unlink the device manually or if your phone stays offline for
-about two weeks; the add-on notices and notifies you on Telegram.
+The add-on links as a companion device, exactly like WhatsApp Web, so the
+receipt reaches the landlord from your personal number. No business account,
+no message templates, no per-conversation fee.
+
+The code rotates every few seconds and the panel reloads itself while one is on
+screen. `/link` on Telegram starts the same flow, but the code can only be
+shown on the panel — it has to be scanned by the phone WhatsApp runs on.
+
+The session is stored in `/data/whatsapp.db` and survives restarts and add-on
+updates. It breaks if you unlink the device from the phone, or if the phone
+stays offline for about two weeks. The add-on notices and tells you on
+Telegram, and offers a new QR code on the panel.
+
+Your phone has to come online now and then for a companion device to keep
+working; that is a WhatsApp rule, not an add-on limitation.
 
 ## Options
 
@@ -159,13 +170,24 @@ actionable for 24 hours and survive add-on restarts.
 | `/last` | The most recent archived receipt with its Drive link. |
 | `/period YYYY-MM` | Set the period of the receipt waiting for confirmation. |
 | `/cancel` | Discard the receipt waiting for confirmation. |
-| `/resend` | Send the last archived receipt again. |
+| `/resend [YYYY-MM]` | Send an archived receipt again, read back from Drive. Without an argument, the most recent one. |
 | `/link` | Link or re-link the WhatsApp session. |
 | `/help` | What the bot does. |
 
+### How a receipt is sent
+
+Images are sent as photos, with the dimensions and a small preview so the chat
+shows the receipt rather than a file card. Anything the add-on cannot decode —
+a PDF, or a HEIC photo — is sent as a document with the file name as the
+title. PNG receipts are converted to JPEG, which is what WhatsApp previews
+reliably.
+
+If delivery fails but the upload worked, the receipt stays in Drive and
+`/resend` sends it again by reading the bytes back from Drive. Nothing is ever
+uploaded twice.
+
 ## Status
 
-Milestone 3. Telegram intake, the confirmation flow and Google Drive archiving
-work end to end. WhatsApp delivery is still a placeholder: a confirmed receipt
-is uploaded to Drive and then reported as not forwarded. The MQTT entities
-land with the last milestone.
+Milestone 4. The whole pipeline works: a receipt confirmed on Telegram is
+archived in Google Drive and forwarded over WhatsApp from your own number. The
+MQTT entities land with the last milestone.

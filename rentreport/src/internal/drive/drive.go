@@ -42,6 +42,10 @@ const (
 
 	// maxErrorBody bounds how much of a failed response is read back.
 	maxErrorBody = 32 << 10
+
+	// maxDownloadSize matches what Telegram accepts, which is the largest a
+	// receipt can have been.
+	maxDownloadSize = 25 << 20
 )
 
 // TokenSource hands out access tokens for the Drive API.
@@ -196,6 +200,42 @@ func (s *Service) Archive(ctx context.Context, rentPeriod string, attachment bot
 	s.trashSupersededFiles(ctx, folderID, attachment.FileName, file.ID)
 
 	return bot.ArchiveResult{FileID: file.ID, URL: file.WebViewLink}, nil
+}
+
+// Fetch downloads a receipt that was archived earlier. It is what /resend
+// uses: the bytes are read back from Drive instead of being kept around.
+func (s *Service) Fetch(ctx context.Context, fileID string) ([]byte, error) {
+	if !s.Available() {
+		return nil, errors.New(s.Reason())
+	}
+
+	token, err := s.tokens.Token(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	endpoint := s.apiBase + "/files/" + url.PathEscape(fileID) + "?alt=media&supportsAllDrives=true"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("building the drive request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("downloading the receipt from drive: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode/100 != 2 {
+		return nil, apiError(resp)
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDownloadSize))
+	if err != nil {
+		return nil, fmt.Errorf("reading the receipt from drive: %w", err)
+	}
+	return data, nil
 }
 
 // EnsureFolder resolves <root path>/<year>, creating every level that is

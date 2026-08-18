@@ -5,7 +5,7 @@ private Telegram group, and it gets archived in Google Drive under a
 date-based name and forwarded over WhatsApp from your personal number.
 
 Built for a Raspberry Pi 5 running Home Assistant OS. A single static Go
-binary, no headless browser and no Node runtime, so it idles at around 50 MB
+binary, no headless browser and no Node runtime, so it idles at around 35 MB
 of RAM.
 
 ## Installation
@@ -68,5 +68,5 @@ try the flow before installing anything on the Pi.
 - [x] Add-on skeleton, options loading and validation, Ingress status panel
 - [x] Telegram intake: photos, image files, PDFs, commands, confirmation flow
 - [x] Google Drive: OAuth authorization, folder tree, uploads
-- [ ] WhatsApp: device linking via QR, image and document delivery
+- [x] WhatsApp: device linking via QR, image and document delivery
 - [ ] MQTT entities and the receipt list in the panel

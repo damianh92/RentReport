@@ -5,6 +5,7 @@ package web
 import (
 	"context"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -16,6 +17,9 @@ import (
 	"rentreport/internal/config"
 	"rentreport/internal/period"
 	"rentreport/internal/store"
+	"rentreport/internal/whatsapp"
+
+	qrcode "github.com/skip2/go-qrcode"
 )
 
 //go:embed templates/*.html
@@ -38,6 +42,15 @@ type GoogleAuth interface {
 	Forget() error
 }
 
+// WhatsAppSession is the WhatsApp session, driven from the panel.
+type WhatsAppSession interface {
+	Available() bool
+	Reason() string
+	Status() whatsapp.Status
+	Link() error
+	Unlink(ctx context.Context) error
+}
+
 // DriveChecker verifies that the Drive folder tree can be reached.
 type DriveChecker interface {
 	CheckYear(ctx context.Context, year int) (string, error)
@@ -51,6 +64,7 @@ type Server struct {
 	runtime   *Runtime
 	google    GoogleAuth
 	drive     DriveChecker
+	whatsapp  WhatsAppSession
 	version   string
 	startedAt time.Time
 	log       *slog.Logger
@@ -58,13 +72,14 @@ type Server struct {
 
 // Options configures the panel.
 type Options struct {
-	Config  *config.Config
-	Store   *store.Store
-	Runtime *Runtime
-	Google  GoogleAuth
-	Drive   DriveChecker
-	Version string
-	Logger  *slog.Logger
+	Config   *config.Config
+	Store    *store.Store
+	Runtime  *Runtime
+	Google   GoogleAuth
+	Drive    DriveChecker
+	WhatsApp WhatsAppSession
+	Version  string
+	Logger   *slog.Logger
 }
 
 // New builds the Ingress HTTP handler.
@@ -79,6 +94,7 @@ func New(opts Options) *Server {
 		runtime:   opts.Runtime,
 		google:    opts.Google,
 		drive:     opts.Drive,
+		whatsapp:  opts.WhatsApp,
 		version:   opts.Version,
 		startedAt: time.Now(),
 		log:       log,
@@ -92,6 +108,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /google/connect", s.handleGoogleConnect)
 	mux.HandleFunc("POST /google/forget", s.handleGoogleForget)
 	mux.HandleFunc("POST /google/check", s.handleGoogleCheck)
+	mux.HandleFunc("POST /whatsapp/link", s.handleWhatsAppLink)
+	mux.HandleFunc("POST /whatsapp/unlink", s.handleWhatsAppUnlink)
 	mux.HandleFunc("GET /", s.handleStatus)
 	return mux
 }
@@ -119,7 +137,8 @@ type statusView struct {
 	PendingCount    int
 	Receipts        []receiptView
 
-	Google GoogleView
+	Google   GoogleView
+	WhatsApp WhatsAppView
 
 	// Notice reports the outcome of the last form submission.
 	Notice    string
@@ -134,6 +153,23 @@ type GoogleView struct {
 	LinkedAt   string
 	Error      string
 	AuthURL    string
+}
+
+// WhatsAppView is the WhatsApp section of the panel.
+type WhatsAppView struct {
+	Enabled   bool
+	Linked    bool
+	Available bool
+	State     string
+	Detail    string
+	Err       string
+	Phone     string
+	Reason    string
+	// QR is a data URI holding the pairing code as a PNG.
+	QR template.URL
+	// Refresh asks the browser to reload while a code is on screen, since
+	// WhatsApp rotates it every few seconds.
+	Refresh bool
 }
 
 // receiptView is one row of the archived receipts table.
@@ -184,6 +220,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, view statusView)
 	view.PendingCount = s.store.PendingCount()
 	view.Receipts = s.receiptViews()
 	view.Google = s.googleView()
+	view.WhatsApp = s.whatsAppView()
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := templates.ExecuteTemplate(w, "status.html", view); err != nil {
@@ -214,6 +251,67 @@ func (s *Server) googleView() GoogleView {
 		}
 	}
 	return view
+}
+
+// whatsAppView describes the session and renders the pairing code.
+func (s *Server) whatsAppView() WhatsAppView {
+	if s.whatsapp == nil {
+		return WhatsAppView{}
+	}
+
+	status := s.whatsapp.Status()
+	view := WhatsAppView{
+		Enabled:   true,
+		Linked:    status.Linked(),
+		Available: s.whatsapp.Available(),
+		State:     string(status.State),
+		Detail:    status.Detail,
+		Err:       status.Err,
+		Phone:     status.Phone,
+		Reason:    s.whatsapp.Reason(),
+	}
+
+	if status.QR != "" {
+		png, err := qrcode.Encode(status.QR, qrcode.Medium, 320)
+		if err != nil {
+			s.log.Warn("rendering the whatsapp QR code failed", "error", err)
+		} else {
+			view.QR = template.URL("data:image/png;base64," + base64.StdEncoding.EncodeToString(png))
+			view.Refresh = true
+		}
+	}
+	return view
+}
+
+// handleWhatsAppLink starts a new pairing.
+func (s *Server) handleWhatsAppLink(w http.ResponseWriter, r *http.Request) {
+	if s.whatsapp == nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	if err := s.whatsapp.Link(); err != nil {
+		s.render(w, r, statusView{Notice: err.Error(), NoticeErr: true})
+		return
+	}
+	s.render(w, r, statusView{Notice: "Scan the QR code below with WhatsApp on your phone: Settings, Linked devices, Link a device."})
+}
+
+// handleWhatsAppUnlink logs the companion device out.
+func (s *Server) handleWhatsAppUnlink(w http.ResponseWriter, r *http.Request) {
+	if s.whatsapp == nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+
+	if err := s.whatsapp.Unlink(ctx); err != nil {
+		s.render(w, r, statusView{Notice: err.Error(), NoticeErr: true})
+		return
+	}
+	s.render(w, r, statusView{Notice: "The phone was unlinked. Scan the new QR code to link one again."})
 }
 
 // handleGoogleConnect exchanges the code the user pasted for a refresh token.
@@ -350,6 +448,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		payload["google_configured"] = s.google.Configured()
 		payload["google_authorized"] = s.google.Authorized()
 		payload["google_error"] = s.google.Error()
+	}
+	if s.whatsapp != nil {
+		status := s.whatsapp.Status()
+		payload["whatsapp"] = string(status.State)
+		payload["whatsapp_linked"] = status.Linked()
+		payload["whatsapp_available"] = s.whatsapp.Available()
+		payload["whatsapp_error"] = status.Err
 	}
 	_ = json.NewEncoder(w).Encode(payload)
 }

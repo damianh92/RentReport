@@ -97,8 +97,16 @@ func (f *fakeTelegram) downloadCount() int {
 	return f.downloads
 }
 
-// newTestBot wires a Bot against the fake API with a pinned clock.
+// newTestBot wires a Bot against the fake API with a pinned clock and the
+// placeholder pipeline stages.
 func newTestBot(t *testing.T, fake *fakeTelegram, now time.Time) (*Bot, *store.Store) {
+	t.Helper()
+
+	return newTestBotWith(t, fake, now, nil, nil)
+}
+
+// newTestBotWith is newTestBot with the pipeline stages spelled out.
+func newTestBotWith(t *testing.T, fake *fakeTelegram, now time.Time, archiver Archiver, messenger Messenger) (*Bot, *store.Store) {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -133,10 +141,12 @@ func newTestBot(t *testing.T, fake *fakeTelegram, now time.Time) (*Bot, *store.S
 	t.Cleanup(server.Close)
 
 	b := New(Options{
-		Client: telegram.New("test-token", telegram.WithAPIBase(server.URL)),
-		Config: cfg,
-		Store:  st,
-		Now:    func() time.Time { return now },
+		Client:    telegram.New("test-token", telegram.WithAPIBase(server.URL)),
+		Config:    cfg,
+		Store:     st,
+		Archiver:  archiver,
+		Messenger: messenger,
+		Now:       func() time.Time { return now },
 	})
 	return b, st
 }
