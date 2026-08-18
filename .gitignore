@@ -1,0 +1,12 @@
+# Build output
+rentreport/src/rentreport
+/rentreport-bin
+
+# Local development options file, contains real tokens
+options.json
+*.local.json
+
+# Editor / OS noise
+.idea/
+.vscode/
+.DS_Store

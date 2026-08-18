@@ -1,0 +1,117 @@
+{{define "status.html"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RentReport</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --border: #e2e5ea;
+    --text: #1c1e21;
+    --muted: #6b7280;
+    --ok: #1a7f4b;
+    --pending: #b45309;
+    --accent: #03a9f4;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111418;
+      --surface: #1b1f24;
+      --border: #2c323a;
+      --text: #e8eaed;
+      --muted: #9aa2ad;
+      --ok: #4ade80;
+      --pending: #fbbf24;
+      --accent: #38bdf8;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 24px 16px 48px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.5;
+  }
+  main { max-width: 720px; margin: 0 auto; }
+  header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 4px; }
+  h1 { font-size: 1.5rem; margin: 0; }
+  .version { color: var(--muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+  .lede { color: var(--muted); margin: 0 0 24px; font-size: 0.95rem; }
+  section {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 20px;
+    margin-bottom: 16px;
+  }
+  h2 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 0 12px; }
+  .banner { border-left: 4px solid var(--pending); }
+  .banner.ready { border-left-color: var(--ok); }
+  .banner p { margin: 0; }
+  ul.checks { list-style: none; margin: 0; padding: 0; }
+  ul.checks li { display: flex; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+  ul.checks li:last-child { border-bottom: none; }
+  .mark { flex: none; width: 1.2rem; font-weight: 700; }
+  .mark.ok { color: var(--ok); }
+  .mark.pending { color: var(--pending); }
+  .check-name { font-weight: 600; }
+  .check-detail { color: var(--muted); font-size: 0.9rem; }
+  dl { display: grid; grid-template-columns: minmax(140px, auto) 1fr; gap: 8px 20px; margin: 0; }
+  dt { color: var(--muted); font-size: 0.9rem; }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
+  footer { color: var(--muted); font-size: 0.85rem; text-align: center; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>RentReport</h1>
+    <span class="version">v{{.Version}} &middot; up {{.Uptime}}</span>
+  </header>
+  <p class="lede">Receive rent receipts on Telegram, archive them in Google Drive and forward them over WhatsApp.</p>
+
+  <section class="banner{{if .Ready}} ready{{end}}">
+    {{if .Ready}}
+      <p><strong>Configuration complete.</strong> Telegram, Google Drive and WhatsApp delivery are not wired up yet &mdash; this build only validates the setup.</p>
+    {{else}}
+      <p><strong>Setup incomplete.</strong> Fill in the missing options on the add-on Configuration tab, then restart the add-on.</p>
+    {{end}}
+  </section>
+
+  <section>
+    <h2>Setup</h2>
+    <ul class="checks">
+      {{range .Checks}}
+      <li>
+        <span class="mark {{if .OK}}ok{{else}}pending{{end}}">{{if .OK}}&check;{{else}}&#9679;{{end}}</span>
+        <span>
+          <span class="check-name">{{.Name}}</span><br>
+          <span class="check-detail">{{.Detail}}</span>
+        </span>
+      </li>
+      {{end}}
+    </ul>
+  </section>
+
+  <section>
+    <h2>Current period</h2>
+    <dl>
+      <dt>Local time</dt><dd>{{.LocalTime}} <span class="check-detail">({{.Timezone}})</span></dd>
+      <dt>Period</dt><dd>{{.PeriodLabel}} <span class="check-detail">({{.Period}})</span></dd>
+      <dt>Rollover day</dt><dd>{{.RolloverDay}} <span class="check-detail">&mdash; from this day on, a receipt counts for the next month</span></dd>
+      <dt>Drive folder</dt><dd><code>{{.DrivePath}}</code></dd>
+      <dt>File name</dt><dd><code>{{.FilenamePreview}}</code></dd>
+      <dt>WhatsApp caption</dt><dd>{{.CaptionPreview}}</dd>
+      <dt>Recipient</dt><dd>{{if .Recipient}}{{.Recipient}}{{else}}<span class="check-detail">not set</span>{{end}}</dd>
+    </dl>
+  </section>
+
+  <footer>Uploads, Drive archiving and WhatsApp delivery arrive in the next milestones.</footer>
+</main>
+</body>
+</html>{{end}}

@@ -1,0 +1,50 @@
+name: RentReport
+version: "0.1.0"
+slug: rentreport
+description: Receive rent receipts on Telegram, archive them in Google Drive and forward them over WhatsApp
+url: https://github.com/CHANGEME/RentReport/tree/main/rentreport
+arch:
+  - aarch64
+init: false
+startup: application
+boot: auto
+
+# The setup UI (WhatsApp QR, Google authorization, receipt list) is served
+# through Home Assistant Ingress, so no port needs to be exposed.
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:receipt-text-check
+panel_title: RentReport
+
+# Needed to read the MQTT broker credentials from the Supervisor.
+hassio_api: true
+services:
+  - mqtt:want
+
+options:
+  telegram_token: ""
+  telegram_chat_id: 0
+  google_client_id: ""
+  google_client_secret: ""
+  drive_folder_name: Rent Receipts
+  filename_template: "{YYYY}-{MM} - Rent"
+  whatsapp_recipient: ""
+  whatsapp_caption: "Rent receipt for {MONTH} {YYYY}"
+  rollover_day: 28
+  timezone: UTC
+  locale: en
+  log_level: info
+
+schema:
+  telegram_token: str?
+  telegram_chat_id: int?
+  google_client_id: str?
+  google_client_secret: str?
+  drive_folder_name: str
+  filename_template: str
+  whatsapp_recipient: str?
+  whatsapp_caption: str
+  rollover_day: int(1,31)
+  timezone: str
+  locale: list(en|es)
+  log_level: list(trace|debug|info|warning|error)
