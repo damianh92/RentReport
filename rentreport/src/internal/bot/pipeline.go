@@ -47,6 +47,23 @@ type Messenger interface {
 	Send(ctx context.Context, recipient, caption string, attachment Attachment) error
 }
 
+// Reasoner is implemented by pipeline stages that can explain why they are
+// unavailable. The explanation is shown to the user in Telegram, so it has to
+// say what to do about it.
+type Reasoner interface {
+	Reason() string
+}
+
+// reasonFor asks a stage why it cannot run, falling back to a generic line.
+func reasonFor(stage any, fallback string) string {
+	if reasoner, ok := stage.(Reasoner); ok {
+		if reason := reasoner.Reason(); reason != "" {
+			return reason
+		}
+	}
+	return fallback
+}
+
 // ErrNotWired is returned by the placeholder implementations that stand in for
 // milestones that are not built yet.
 var ErrNotWired = errors.New("not wired up yet")
@@ -56,6 +73,9 @@ type UnwiredArchiver struct{}
 
 // Available always reports false.
 func (UnwiredArchiver) Available() bool { return false }
+
+// Reason explains the placeholder.
+func (UnwiredArchiver) Reason() string { return "Google Drive archiving is not wired up yet." }
 
 // Archive always fails with ErrNotWired.
 func (UnwiredArchiver) Archive(context.Context, string, Attachment) (ArchiveResult, error) {
@@ -67,6 +87,9 @@ type UnwiredMessenger struct{}
 
 // Available always reports false.
 func (UnwiredMessenger) Available() bool { return false }
+
+// Reason explains the placeholder.
+func (UnwiredMessenger) Reason() string { return "WhatsApp delivery is not wired up yet." }
 
 // Send always fails with ErrNotWired.
 func (UnwiredMessenger) Send(context.Context, string, string, Attachment) error {

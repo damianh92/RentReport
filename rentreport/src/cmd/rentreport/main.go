@@ -22,6 +22,8 @@ import (
 
 	"rentreport/internal/bot"
 	"rentreport/internal/config"
+	"rentreport/internal/drive"
+	"rentreport/internal/google"
 	"rentreport/internal/period"
 	"rentreport/internal/store"
 	"rentreport/internal/telegram"
@@ -76,12 +78,34 @@ func run() error {
 
 	runtime := web.NewRuntime()
 
+	googleAuth := google.New(google.Options{
+		ClientID:     cfg.GoogleClientID,
+		ClientSecret: cfg.GoogleClientSecret,
+		Path:         filepath.Join(dataDir, "google_token.json"),
+	})
+	archiver := drive.New(drive.Options{
+		Tokens:     googleAuth,
+		RootFolder: cfg.DriveFolderName,
+		Cache:      state,
+		Logger:     log.With("component", "drive"),
+	})
+	log.Info("google drive stage",
+		"configured", googleAuth.Configured(), "authorized", googleAuth.Authorized())
+
 	var workers sync.WaitGroup
-	startTelegram(ctx, &workers, log, cfg, state, runtime)
+	startTelegram(ctx, &workers, log, cfg, state, runtime, archiver)
 
 	server := &http.Server{
-		Addr:              envOr(envIngressAddr, defaultIngressAddr),
-		Handler:           web.New(cfg, state, runtime, version, log).Handler(),
+		Addr: envOr(envIngressAddr, defaultIngressAddr),
+		Handler: web.New(web.Options{
+			Config:  cfg,
+			Store:   state,
+			Runtime: runtime,
+			Google:  googleAuth,
+			Drive:   archiver,
+			Version: version,
+			Logger:  log,
+		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -117,7 +141,7 @@ func run() error {
 // startTelegram launches the Telegram worker when a token is configured. A
 // fatal worker error is surfaced on the panel rather than taking the add-on
 // down, so the user can still read what went wrong.
-func startTelegram(ctx context.Context, workers *sync.WaitGroup, log *slog.Logger, cfg *config.Config, state *store.Store, runtime *web.Runtime) {
+func startTelegram(ctx context.Context, workers *sync.WaitGroup, log *slog.Logger, cfg *config.Config, state *store.Store, runtime *web.Runtime, archiver bot.Archiver) {
 	if cfg.TelegramToken == "" {
 		log.Warn("telegram_token is not set, the Telegram worker stays idle")
 		runtime.SetTelegram(web.WorkerState{Detail: "disabled, no bot token configured"})
@@ -125,10 +149,11 @@ func startTelegram(ctx context.Context, workers *sync.WaitGroup, log *slog.Logge
 	}
 
 	worker := bot.New(bot.Options{
-		Client: telegram.New(cfg.TelegramToken),
-		Config: cfg,
-		Store:  state,
-		Logger: log.With("worker", "telegram"),
+		Client:   telegram.New(cfg.TelegramToken),
+		Config:   cfg,
+		Store:    state,
+		Archiver: archiver,
+		Logger:   log.With("worker", "telegram"),
 		OnConnect: func(user *telegram.User) {
 			runtime.SetTelegram(web.WorkerState{
 				Enabled: true,

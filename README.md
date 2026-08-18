@@ -67,6 +67,6 @@ try the flow before installing anything on the Pi.
 
 - [x] Add-on skeleton, options loading and validation, Ingress status panel
 - [x] Telegram intake: photos, image files, PDFs, commands, confirmation flow
-- [ ] Google Drive: OAuth authorization, folder tree, uploads
+- [x] Google Drive: OAuth authorization, folder tree, uploads
 - [ ] WhatsApp: device linking via QR, image and document delivery
 - [ ] MQTT entities and the receipt list in the panel

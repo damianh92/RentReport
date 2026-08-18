@@ -42,15 +42,47 @@ Three one-time steps are required before the add-on can do anything. The
    and client secret into `google_client_id` and `google_client_secret`.
 4. Open the RentReport panel and follow the authorization link. Google will
    redirect to a `http://127.0.0.1:...` URL that fails to load — that is
-   expected. Copy the `code=...` value out of the address bar and paste it
-   into the panel.
+   expected, nothing is listening there. Copy the **whole address** out of the
+   browser bar and paste it into the panel; the add-on takes the code out of
+   it. The code is single use and expires within minutes.
+5. Press **Test connection** on the panel. It creates the folder of the
+   current year and links to it, which exercises the token, the folder tree
+   and the Drive permissions in one go.
 
 Do not use a service account: service accounts have no storage quota of their
 own, and uploads into a folder on your personal Drive fail with
 `storageQuotaExceeded`.
 
-The add-on creates its own folder tree (`drive_folder_name/<year>/`) because
-the `drive.file` scope only grants access to files the app itself created.
+### Where the receipts end up
+
+`drive_folder_name` may name a single folder or a nested path:
+
+```
+drive_folder_name: Documents/Rent/Receipts
+```
+
+Each level becomes one Drive folder, and the year is added inside:
+`Documents/Rent/Receipts/2026/2026-09 - Rent.jpg`.
+
+The add-on always creates that tree itself, because the `drive.file` scope
+only grants access to files the app created. A folder you made by hand is
+invisible to it, even when the name matches — it would quietly create a second
+folder with the same name next to yours.
+
+So work the other way round: let the add-on create the folder the first time,
+then **move it wherever you like in Drive**. The resolved folder IDs are
+remembered in `/data`, so moving or renaming the folder in the Drive web UI
+does not break anything. If you delete the folder, the add-on notices and
+creates it again.
+
+Re-archiving a period replaces the file that is already there instead of
+piling up duplicates. If the same period is re-sent in another format, the
+previous file is moved to the Drive trash, where it can still be recovered.
+
+**Forget authorization** on the panel deletes the stored token so you can
+connect another account. It does not touch the files already in Drive, and it
+does not revoke the access at Google — do that from
+[your account permissions](https://myaccount.google.com/permissions).
 
 ### 3. WhatsApp
 
@@ -71,7 +103,7 @@ about two weeks; the add-on notices and notifies you on Telegram.
 | `telegram_chat_id` | ID of the group the bot listens to. Any other chat is ignored. |
 | `google_client_id` | OAuth client ID (Desktop app). |
 | `google_client_secret` | OAuth client secret. |
-| `drive_folder_name` | Root folder created in Drive. Receipts go into `<folder>/<year>/`. |
+| `drive_folder_name` | Folder created in Drive, optionally a nested path such as `Documents/Rent`. Receipts go into `<path>/<year>/`. |
 | `filename_template` | Receipt file name, without extension. See placeholders below. |
 | `whatsapp_recipient` | Landlord's number in international format, e.g. `+5491122334455`. |
 | `whatsapp_caption` | Caption sent with the receipt. Same placeholders. |
@@ -133,7 +165,7 @@ actionable for 24 hours and survive add-on restarts.
 
 ## Status
 
-Milestone 2. Telegram intake, the confirmation flow and the receipt history
-work. Google Drive archiving and WhatsApp delivery are still placeholders: a
-confirmed receipt is downloaded and then reported as not forwarded. The MQTT
-entities land with the last milestone.
+Milestone 3. Telegram intake, the confirmation flow and Google Drive archiving
+work end to end. WhatsApp delivery is still a placeholder: a confirmed receipt
+is uploaded to Drive and then reported as not forwarded. The MQTT entities
+land with the last milestone.

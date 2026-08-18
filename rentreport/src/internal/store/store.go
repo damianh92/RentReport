@@ -68,6 +68,10 @@ type state struct {
 	UpdateOffset int64              `json:"update_offset"`
 	Pending      map[string]Pending `json:"pending"`
 	Receipts     []Receipt          `json:"receipts"`
+	// DriveFolders maps a folder path to the Drive ID that was created for
+	// it. Remembering the ID means the add-on keeps writing to the same
+	// folder even after it is moved or renamed in the Drive web UI.
+	DriveFolders map[string]string `json:"drive_folders,omitempty"`
 }
 
 // Store is a small JSON backed state file guarded by a mutex.
@@ -81,7 +85,7 @@ type Store struct {
 func Open(path string) (*Store, error) {
 	s := &Store{
 		path:  path,
-		state: state{Pending: map[string]Pending{}},
+		state: state{Pending: map[string]Pending{}, DriveFolders: map[string]string{}},
 	}
 
 	data, err := os.ReadFile(path)
@@ -97,6 +101,9 @@ func Open(path string) (*Store, error) {
 	}
 	if s.state.Pending == nil {
 		s.state.Pending = map[string]Pending{}
+	}
+	if s.state.DriveFolders == nil {
+		s.state.DriveFolders = map[string]string{}
 	}
 	return s, nil
 }
@@ -268,6 +275,43 @@ func (s *Store) LatestReceipt() (Receipt, bool) {
 		return Receipt{}, false
 	}
 	return s.state.Receipts[0], true
+}
+
+// FolderID returns the Drive folder remembered for a path.
+func (s *Store) FolderID(path string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	id, ok := s.state.DriveFolders[path]
+	return id, ok
+}
+
+// RememberFolder records the Drive folder created for a path.
+func (s *Store) RememberFolder(path, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.state.DriveFolders == nil {
+		s.state.DriveFolders = map[string]string{}
+	}
+	if s.state.DriveFolders[path] == id {
+		return nil
+	}
+	s.state.DriveFolders[path] = id
+	return s.save()
+}
+
+// ForgetFolders drops every remembered Drive folder, which is what a change of
+// Google account calls for.
+func (s *Store) ForgetFolders() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(s.state.DriveFolders) == 0 {
+		return nil
+	}
+	s.state.DriveFolders = map[string]string{}
+	return s.save()
 }
 
 // UpdateOffset returns the next Telegram update ID to request. Zero means the

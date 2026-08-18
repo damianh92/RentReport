@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.0
+
+Google Drive archiving is live: a confirmed receipt is uploaded and the panel
+links to it. WhatsApp is still a placeholder, so delivery stops after the
+upload.
+
+- OAuth 2.0 installed-application flow with PKCE, completed from the Ingress
+  panel: open the consent screen, paste back the address the browser failed to
+  load. The refresh token is stored in `/data/google_token.json`, readable
+  only by the add-on, and renewed automatically.
+- `drive_folder_name` accepts a nested path, for example `Documents/Rent`.
+  Each level is created in Drive and the year is added inside it.
+- Folder IDs are remembered in `/data`, so moving or renaming the folder in
+  the Drive web UI does not break anything. A folder that was really deleted
+  is created again; a network failure never creates a duplicate.
+- Re-archiving a period replaces the file instead of adding a second one. A
+  receipt re-sent in another format moves the previous one to the Drive trash.
+- Panel: connect, test the connection and forget the authorization. The test
+  creates the folder of the current year and links to it.
+- The Telegram confirmation and `/status` now say exactly why a stage cannot
+  run instead of "not wired up yet".
+- An authorization Google rejected is reported as such, on the panel and in
+  `/health`, pointing at the fix.
+
 ## 0.2.0
 
 Telegram intake is live: receipts are received, confirmed and downloaded.

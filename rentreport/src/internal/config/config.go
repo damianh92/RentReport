@@ -79,7 +79,8 @@ func (c *Config) applyDefaults() {
 	c.GoogleClientSecret = strings.TrimSpace(c.GoogleClientSecret)
 	c.WhatsAppRecipient = strings.ReplaceAll(strings.TrimSpace(c.WhatsAppRecipient), " ", "")
 
-	if strings.TrimSpace(c.DriveFolderName) == "" {
+	c.DriveFolderName = normalizeFolderPath(c.DriveFolderName)
+	if c.DriveFolderName == "" {
 		c.DriveFolderName = defaultDriveFolderName
 	}
 	if strings.TrimSpace(c.FilenameTemplate) == "" {
@@ -100,6 +101,30 @@ func (c *Config) applyDefaults() {
 	if strings.TrimSpace(c.LogLevel) == "" {
 		c.LogLevel = defaultLogLevel
 	}
+}
+
+// normalizeFolderPath cleans up the Drive folder path. It may name a single
+// folder or a nested one such as "Documents/Rent/Receipts"; empty segments and
+// path tricks are dropped, since each segment becomes one Drive folder.
+func normalizeFolderPath(value string) string {
+	segments := make([]string, 0, 4)
+	for _, segment := range strings.Split(value, "/") {
+		segment = strings.TrimSpace(segment)
+		if segment == "" || segment == "." || segment == ".." {
+			continue
+		}
+		segments = append(segments, segment)
+	}
+	return strings.Join(segments, "/")
+}
+
+// DriveFolderSegments returns the folder path split into the levels that have
+// to exist in Drive.
+func (c *Config) DriveFolderSegments() []string {
+	if c.DriveFolderName == "" {
+		return nil
+	}
+	return strings.Split(c.DriveFolderName, "/")
 }
 
 func (c *Config) resolveLocation() {

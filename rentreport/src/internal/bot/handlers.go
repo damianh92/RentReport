@@ -269,8 +269,9 @@ func (b *Bot) process(ctx context.Context, pending store.Pending) {
 
 	if !b.archiver.Available() {
 		b.editPrompt(ctx, pending, fmt.Sprintf(
-			"Downloaded %s (%s).\n\nGoogle Drive archiving is not wired up yet, so nothing was uploaded or sent.",
-			attachment.FileName, humanSize(int64(len(data)))))
+			"Downloaded %s (%s), but nothing was uploaded or sent.\n\n%s",
+			attachment.FileName, humanSize(int64(len(data))),
+			reasonFor(b.archiver, "Google Drive is not available.")))
 		return
 	}
 
@@ -298,8 +299,9 @@ func (b *Bot) process(ctx context.Context, pending store.Pending) {
 
 	if !b.messenger.Available() {
 		b.editPrompt(ctx, pending, fmt.Sprintf(
-			"Archived %s in Drive.\n%s\n\nWhatsApp delivery is not wired up yet, so it was not forwarded.",
-			attachment.FileName, result.URL))
+			"Archived %s in Drive.\n%s\n\nIt was not forwarded: %s",
+			attachment.FileName, result.URL,
+			reasonFor(b.messenger, "WhatsApp is not available.")))
 		return
 	}
 
@@ -393,8 +395,8 @@ func (b *Bot) statusText() string {
 	}
 
 	sb.WriteString("\nPipeline\n")
-	sb.WriteString(fmt.Sprintf("  %s Google Drive%s\n", mark(b.archiver.Available()), suffixIf(!b.archiver.Available(), " — not wired up yet")))
-	sb.WriteString(fmt.Sprintf("  %s WhatsApp%s\n", mark(b.messenger.Available()), suffixIf(!b.messenger.Available(), " — not wired up yet")))
+	sb.WriteString(stageLine("Google Drive", b.archiver))
+	sb.WriteString(stageLine("WhatsApp", b.messenger))
 
 	sb.WriteString("\nPeriod\n")
 	sb.WriteString(fmt.Sprintf("  Now:     %s (%s)\n", now.Format("2006-01-02 15:04"), b.cfg.Timezone))
@@ -520,11 +522,12 @@ func mark(ok bool) string {
 	return "✖"
 }
 
-func suffixIf(condition bool, suffix string) string {
-	if condition {
-		return suffix
+// stageLine renders one pipeline stage for /status, naming what is missing.
+func stageLine(name string, stage interface{ Available() bool }) string {
+	if stage.Available() {
+		return fmt.Sprintf("  %s %s\n", mark(true), name)
 	}
-	return ""
+	return fmt.Sprintf("  %s %s — %s\n", mark(false), name, reasonFor(stage, "not available"))
 }
 
 // Compile time guard: the placeholder stages must satisfy their interfaces.
