@@ -8,7 +8,7 @@
   "whatsapp_recipient": "+549XXXXXXXXXX",
   "whatsapp_caption": "Comprobante de alquiler de {MONTH} {YYYY}",
   "rollover_day": 28,
-  "timezone": "America/Argentina/Buenos_Aires",
+  "timezone": "America/Montevideo",
   "locale": "es",
   "log_level": "debug"
 }
