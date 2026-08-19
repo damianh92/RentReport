@@ -24,6 +24,7 @@ import (
 	"rentreport/internal/config"
 	"rentreport/internal/drive"
 	"rentreport/internal/google"
+	"rentreport/internal/hass"
 	"rentreport/internal/period"
 	"rentreport/internal/store"
 	"rentreport/internal/telegram"
@@ -101,24 +102,42 @@ func run() error {
 		OnStatus:   notify.onStatus,
 	})
 
+	bridge := hass.New(hass.Options{
+		Config:  cfg,
+		Store:   state,
+		Drive:   archiver,
+		Session: messenger,
+		Broker: hass.Broker{
+			Host:     cfg.MQTTHost,
+			Port:     cfg.MQTTPort,
+			Username: cfg.MQTTUsername,
+			Password: cfg.MQTTPassword,
+		},
+		Version: version,
+		Logger:  log.With("component", "hass"),
+	})
+	notify.setNudge(bridge.Nudge)
+
 	var workers sync.WaitGroup
-	worker := startTelegram(ctx, &workers, log, cfg, state, runtime, archiver, messenger)
+	worker := startTelegram(ctx, &workers, log, cfg, state, runtime, archiver, messenger, bridge.Nudge)
 	if worker != nil {
 		notify.setSender(func(text string) { worker.Notify(ctx, text) })
 	}
 	startWhatsApp(ctx, &workers, log, messenger)
+	startHomeAssistant(ctx, &workers, log, bridge)
 
 	server := &http.Server{
 		Addr: envOr(envIngressAddr, defaultIngressAddr),
 		Handler: web.New(web.Options{
-			Config:   cfg,
-			Store:    state,
-			Runtime:  runtime,
-			Google:   googleAuth,
-			Drive:    archiver,
-			WhatsApp: messenger,
-			Version:  version,
-			Logger:   log,
+			Config:        cfg,
+			Store:         state,
+			Runtime:       runtime,
+			Google:        googleAuth,
+			Drive:         archiver,
+			WhatsApp:      messenger,
+			HomeAssistant: bridge,
+			Version:       version,
+			Logger:        log,
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -155,7 +174,7 @@ func run() error {
 // startTelegram launches the Telegram worker when a token is configured. A
 // fatal worker error is surfaced on the panel rather than taking the add-on
 // down, so the user can still read what went wrong.
-func startTelegram(ctx context.Context, workers *sync.WaitGroup, log *slog.Logger, cfg *config.Config, state *store.Store, runtime *web.Runtime, archiver bot.Archiver, messenger bot.Messenger) *bot.Bot {
+func startTelegram(ctx context.Context, workers *sync.WaitGroup, log *slog.Logger, cfg *config.Config, state *store.Store, runtime *web.Runtime, archiver bot.Archiver, messenger bot.Messenger, onChange func()) *bot.Bot {
 	if cfg.TelegramToken == "" {
 		log.Warn("telegram_token is not set, the Telegram worker stays idle")
 		runtime.SetTelegram(web.WorkerState{Detail: "disabled, no bot token configured"})
@@ -168,6 +187,7 @@ func startTelegram(ctx context.Context, workers *sync.WaitGroup, log *slog.Logge
 		Store:     state,
 		Archiver:  archiver,
 		Messenger: messenger,
+		OnChange:  onChange,
 		Logger:    log.With("worker", "telegram"),
 		OnConnect: func(user *telegram.User) {
 			runtime.SetTelegram(web.WorkerState{
@@ -208,14 +228,28 @@ func startWhatsApp(ctx context.Context, workers *sync.WaitGroup, log *slog.Logge
 	}()
 }
 
+// startHomeAssistant publishes the MQTT entities. A missing broker only costs
+// the entities, so this worker never takes the add-on down either.
+func startHomeAssistant(ctx context.Context, workers *sync.WaitGroup, log *slog.Logger, bridge *hass.Bridge) {
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+
+		if err := bridge.Run(ctx); err != nil {
+			log.Error("the home assistant bridge stopped", "error", err)
+		}
+	}()
+}
+
 // notifier forwards WhatsApp session trouble to Telegram. The bot is built
 // after the session, so the callback is filled in once it exists.
 type notifier struct {
 	log *slog.Logger
 
-	mu   sync.Mutex
-	send func(string)
-	last whatsapp.State
+	mu    sync.Mutex
+	send  func(string)
+	nudge func()
+	last  whatsapp.State
 }
 
 // setSender wires the notifier to the Telegram bot once it exists.
@@ -226,16 +260,28 @@ func (n *notifier) setSender(send func(string)) {
 	n.send = send
 }
 
+// setNudge wires the notifier to the Home Assistant bridge, so the WhatsApp
+// entity follows the session instead of the publish interval.
+func (n *notifier) setNudge(nudge func()) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.nudge = nudge
+}
+
 // onStatus reports the changes worth waking the user for. A session that just
 // went offline is not one of them: it reconnects on its own.
 func (n *notifier) onStatus(status whatsapp.Status) {
 	n.log.Info("whatsapp session", "state", status.State, "detail", status.Detail, "error", status.Err)
 
 	n.mu.Lock()
-	previous, send := n.last, n.send
+	previous, send, nudge := n.last, n.send, n.nudge
 	n.last = status.State
 	n.mu.Unlock()
 
+	if nudge != nil {
+		nudge()
+	}
 	if send == nil || status.State == previous {
 		return
 	}

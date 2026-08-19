@@ -29,6 +29,11 @@ type Config struct {
 	FilenameTemplate   string `json:"filename_template"`
 	WhatsAppRecipient  string `json:"whatsapp_recipient"`
 	WhatsAppCaption    string `json:"whatsapp_caption"`
+	MQTTEnabled        bool   `json:"mqtt_enabled"`
+	MQTTHost           string `json:"mqtt_host"`
+	MQTTPort           int    `json:"mqtt_port"`
+	MQTTUsername       string `json:"mqtt_username"`
+	MQTTPassword       string `json:"mqtt_password"`
 	RolloverDay        int    `json:"rollover_day"`
 	Timezone           string `json:"timezone"`
 	Locale             string `json:"locale"`
@@ -62,7 +67,9 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("reading options file: %w", err)
 	}
 
-	cfg := &Config{}
+	// Unmarshal leaves absent keys alone, so presetting the value here is
+	// what makes the entities opt out rather than opt in.
+	cfg := &Config{MQTTEnabled: true}
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parsing options file: %w", err)
 	}
@@ -78,6 +85,8 @@ func (c *Config) applyDefaults() {
 	c.GoogleClientID = strings.TrimSpace(c.GoogleClientID)
 	c.GoogleClientSecret = strings.TrimSpace(c.GoogleClientSecret)
 	c.WhatsAppRecipient = strings.ReplaceAll(strings.TrimSpace(c.WhatsAppRecipient), " ", "")
+	c.MQTTHost = strings.TrimSpace(c.MQTTHost)
+	c.MQTTUsername = strings.TrimSpace(c.MQTTUsername)
 
 	c.DriveFolderName = normalizeFolderPath(c.DriveFolderName)
 	if c.DriveFolderName == "" {
@@ -88,6 +97,9 @@ func (c *Config) applyDefaults() {
 	}
 	if strings.TrimSpace(c.WhatsAppCaption) == "" {
 		c.WhatsAppCaption = defaultWhatsAppCaption
+	}
+	if c.MQTTPort < 0 || c.MQTTPort > 65535 {
+		c.MQTTPort = 0
 	}
 	if c.RolloverDay < 1 || c.RolloverDay > 31 {
 		c.RolloverDay = defaultRolloverDay

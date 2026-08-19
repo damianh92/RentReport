@@ -118,6 +118,11 @@ working; that is a WhatsApp rule, not an add-on limitation.
 | `filename_template` | Receipt file name, without extension. See placeholders below. |
 | `whatsapp_recipient` | Landlord's number in international format, e.g. `+5491122334455`. |
 | `whatsapp_caption` | Caption sent with the receipt. Same placeholders. |
+| `mqtt_enabled` | Publish the Home Assistant entities. Default `true`. |
+| `mqtt_host` | Broker host. Leave empty to use the one Home Assistant hands out. |
+| `mqtt_port` | Broker port. Leave at `0` for `1883`, or `8883` with TLS. |
+| `mqtt_username` | Broker user, only needed with `mqtt_host`. |
+| `mqtt_password` | Broker password, only needed with `mqtt_host`. |
 | `rollover_day` | From this day of the month on, a receipt counts for the *next* month. Default `28`. |
 | `timezone` | Time zone used to decide the period, e.g. `America/Argentina/Buenos_Aires`. |
 | `locale` | Language of month names in templates: `en` or `es`. |
@@ -186,8 +191,100 @@ If delivery fails but the upload worked, the receipt stays in Drive and
 `/resend` sends it again by reading the bytes back from Drive. Nothing is ever
 uploaded twice.
 
+## Home Assistant entities
+
+The add-on publishes itself over MQTT discovery, so the entities appear on
+their own under a **RentReport** device. Nothing has to be added to
+`configuration.yaml`.
+
+You need an MQTT broker. The **Mosquitto broker** add-on is the usual one: install
+it, start it, and RentReport picks up the credentials from the Supervisor by
+itself. Point `mqtt_host` at your own broker if you already run one, or set
+`mqtt_enabled` to false to publish nothing.
+
+| Entity | State | Useful attributes |
+| --- | --- | --- |
+| `sensor.rentreport_status` | `ready`, `setup incomplete`, `drive not authorized`, `whatsapp not linked` or `delivery failed` | `missing`, `pending`, `receipts` |
+| `sensor.rentreport_current_period` | `2026-09` | `label`, `archived`, `delivered`, `rollover_day` |
+| `sensor.rentreport_last_delivery` | Timestamp of the last forwarded receipt, unknown until there is one | `period`, `file`, `url`, `status`, `error` |
+| `sensor.rentreport_receipts` | Number of archived receipts | `receipts`: the last 24, with period, file, status and Drive link |
+| `binary_sensor.rentreport_whatsapp` | Connectivity of the WhatsApp session | `state`, `detail`, `phone` |
+| `binary_sensor.rentreport_google_drive` | Whether Drive is authorized | `folder`, `reason` |
+
+Everything is published to a single retained topic, `rentreport/state`, so an
+update costs one message rather than a dozen. The entities go unavailable when
+the add-on stops, and come back on their own after a Home Assistant restart, a
+broker restart or a reinstall.
+
+`sensor.rentreport_receipts` carries the receipt list as an attribute. It only
+changes when a receipt is archived, but the recorder stores every attribute on
+every state change, so it is worth excluding from the database:
+
+```yaml
+# configuration.yaml
+recorder:
+  exclude:
+    entities:
+      - sensor.rentreport_receipts
+```
+
+### A dashboard card
+
+Add a **Markdown** card and paste this in:
+
+```jinja
+## Rent
+
+**{{ state_attr('sensor.rentreport_current_period', 'label') }}** —
+{% if is_state_attr('sensor.rentreport_current_period', 'delivered', true) %}
+sent ✅
+{% elif is_state_attr('sensor.rentreport_current_period', 'archived', true) %}
+archived, not sent ⚠️
+{% else %}
+pending ⏳
+{% endif %}
+
+- Status: {{ states('sensor.rentreport_status') }}
+- WhatsApp: {{ 'linked' if is_state('binary_sensor.rentreport_whatsapp', 'on') else 'not linked' }}
+- Drive: {{ 'connected' if is_state('binary_sensor.rentreport_google_drive', 'on') else 'not authorized' }}
+- Last delivery: {{ states('sensor.rentreport_last_delivery') }}
+
+| Period | File | Status |
+| --- | --- | --- |
+{% for receipt in state_attr('sensor.rentreport_receipts', 'receipts')[:6] -%}
+| {{ receipt.label }} | [{{ receipt.file }}]({{ receipt.url }}) | {{ receipt.status }} |
+{% endfor %}
+```
+
+### An automation that reminds you
+
+`sensor.rentreport_current_period` knows whether this month's receipt is
+already in, which is all a reminder needs:
+
+```yaml
+automation:
+  - alias: Rent receipt reminder
+    triggers:
+      - trigger: time
+        at: "20:00:00"
+    conditions:
+      - condition: template
+        value_template: "{{ now().day >= 3 }}"
+      - condition: state
+        entity_id: sensor.rentreport_current_period
+        attribute: delivered
+        state: false
+    actions:
+      - action: notify.mobile_app
+        data:
+          message: >-
+            The receipt for
+            {{ state_attr('sensor.rentreport_current_period', 'label') }}
+            has not been sent yet.
+```
+
 ## Status
 
-Milestone 4. The whole pipeline works: a receipt confirmed on Telegram is
-archived in Google Drive and forwarded over WhatsApp from your own number. The
-MQTT entities land with the last milestone.
+Milestone 5, the last one. The whole pipeline works — a receipt confirmed on
+Telegram is archived in Google Drive and forwarded over WhatsApp from your own
+number — and the add-on reports itself to Home Assistant as MQTT entities.

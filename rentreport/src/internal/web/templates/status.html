@@ -229,6 +229,30 @@
   </section>
 
   <section>
+    <h2>Home Assistant</h2>
+    {{if not .HomeAssistant.Wired}}
+      <p class="empty">The Home Assistant entities are not running.</p>
+    {{else if not .HomeAssistant.Enabled}}
+      <p class="empty">Entities are switched off. Set <code>mqtt_enabled</code> to true on the Configuration tab to publish them.</p>
+    {{else}}
+      <div class="worker">
+        <span class="mark {{if .HomeAssistant.Connected}}ok{{else}}pending{{end}}">{{if .HomeAssistant.Connected}}&check;{{else}}&#9679;{{end}}</span>
+        <span>
+          {{.HomeAssistant.Detail}}{{if .HomeAssistant.Broker}} &middot; {{.HomeAssistant.Broker}}{{end}}<br>
+          <span class="worker-detail">
+            {{if .HomeAssistant.Connected}}
+              {{.HomeAssistant.Entities}} entities published over MQTT discovery{{if .HomeAssistant.LastPublish}}, last update {{.HomeAssistant.LastPublish}}{{end}}.
+            {{else}}
+              Receipts are unaffected: only the entities are waiting.
+            {{end}}
+          </span>
+        </span>
+      </div>
+      {{if .HomeAssistant.Err}}<p class="error">{{.HomeAssistant.Err}}</p>{{end}}
+    {{end}}
+  </section>
+
+  <section>
     <h2>Current period</h2>
     <dl>
       <dt>Local time</dt><dd>{{.LocalTime}} <span class="check-detail">({{.Timezone}})</span></dd>
@@ -267,7 +291,7 @@
     {{end}}
   </section>
 
-  <footer>The MQTT entities arrive in the next milestone.</footer>
+  <footer>The Documentation tab has the entity list and a ready-made dashboard card.</footer>
 </main>
 </body>
 </html>{{end}}

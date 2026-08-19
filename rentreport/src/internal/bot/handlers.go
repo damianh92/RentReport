@@ -152,6 +152,7 @@ func (b *Bot) handleReceipt(ctx context.Context, msg *telegram.Message) {
 		return
 	}
 
+	b.changed()
 	b.log.Info("receipt awaiting confirmation",
 		"id", pending.ID, "period", pending.Period, "kind", pending.Kind, "size", pending.Size)
 }
@@ -243,6 +244,7 @@ func (b *Bot) cancel(ctx context.Context, query *telegram.CallbackQuery, pending
 	if err := b.store.DeletePending(pending.ID); err != nil {
 		b.log.Warn("clearing the pending confirmation failed", "error", err)
 	}
+	b.changed()
 	b.answer(ctx, query.ID, "Cancelled")
 	b.editPrompt(ctx, pending, "Cancelled. Nothing was uploaded or sent.")
 }
@@ -250,6 +252,9 @@ func (b *Bot) cancel(ctx context.Context, query *telegram.CallbackQuery, pending
 // process runs the download, archive and delivery stages and reports the
 // outcome by rewriting the confirmation message.
 func (b *Bot) process(ctx context.Context, pending store.Pending) {
+	// Whatever the outcome, the pending count and possibly the history moved.
+	defer b.changed()
+
 	log := b.log.With("id", pending.ID, "period", pending.Period)
 
 	data, err := b.client.Download(ctx, pending.FileID)
@@ -372,6 +377,7 @@ func (b *Bot) commandCancel(ctx context.Context, msg *telegram.Message) {
 	if err := b.store.DeletePending(pending.ID); err != nil {
 		b.log.Warn("clearing the pending confirmation failed", "error", err)
 	}
+	b.changed()
 	b.editPrompt(ctx, pending, "Cancelled. Nothing was uploaded or sent.")
 	b.reply(ctx, msg, "Cancelled.")
 }
@@ -379,6 +385,8 @@ func (b *Bot) commandCancel(ctx context.Context, msg *telegram.Message) {
 // commandResend sends an archived receipt again without uploading anything a
 // second time: the bytes are read back from Drive.
 func (b *Bot) commandResend(ctx context.Context, msg *telegram.Message, args []string) {
+	defer b.changed()
+
 	receipt, ok := b.receiptToResend(ctx, msg, args)
 	if !ok {
 		return

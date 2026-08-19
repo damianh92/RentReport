@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"rentreport/internal/config"
+	"rentreport/internal/hass"
 	"rentreport/internal/period"
 	"rentreport/internal/store"
 	"rentreport/internal/whatsapp"
@@ -51,6 +52,11 @@ type WhatsAppSession interface {
 	Unlink(ctx context.Context) error
 }
 
+// HomeAssistant reports how the MQTT entities are doing.
+type HomeAssistant interface {
+	Status() hass.Status
+}
+
 // DriveChecker verifies that the Drive folder tree can be reached.
 type DriveChecker interface {
 	CheckYear(ctx context.Context, year int) (string, error)
@@ -65,6 +71,7 @@ type Server struct {
 	google    GoogleAuth
 	drive     DriveChecker
 	whatsapp  WhatsAppSession
+	hass      HomeAssistant
 	version   string
 	startedAt time.Time
 	log       *slog.Logger
@@ -78,8 +85,10 @@ type Options struct {
 	Google   GoogleAuth
 	Drive    DriveChecker
 	WhatsApp WhatsAppSession
-	Version  string
-	Logger   *slog.Logger
+	// HomeAssistant may be nil when the MQTT entities are switched off.
+	HomeAssistant HomeAssistant
+	Version       string
+	Logger        *slog.Logger
 }
 
 // New builds the Ingress HTTP handler.
@@ -95,6 +104,7 @@ func New(opts Options) *Server {
 		google:    opts.Google,
 		drive:     opts.Drive,
 		whatsapp:  opts.WhatsApp,
+		hass:      opts.HomeAssistant,
 		version:   opts.Version,
 		startedAt: time.Now(),
 		log:       log,
@@ -137,8 +147,9 @@ type statusView struct {
 	PendingCount    int
 	Receipts        []receiptView
 
-	Google   GoogleView
-	WhatsApp WhatsAppView
+	Google        GoogleView
+	WhatsApp      WhatsAppView
+	HomeAssistant HomeAssistantView
 
 	// Notice reports the outcome of the last form submission.
 	Notice    string
@@ -170,6 +181,19 @@ type WhatsAppView struct {
 	// Refresh asks the browser to reload while a code is on screen, since
 	// WhatsApp rotates it every few seconds.
 	Refresh bool
+}
+
+// HomeAssistantView is the MQTT entities section of the panel.
+type HomeAssistantView struct {
+	// Wired is false only when the bridge was never built.
+	Wired       bool
+	Enabled     bool
+	Connected   bool
+	Broker      string
+	Detail      string
+	Err         string
+	Entities    int
+	LastPublish string
 }
 
 // receiptView is one row of the archived receipts table.
@@ -221,6 +245,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, view statusView)
 	view.Receipts = s.receiptViews()
 	view.Google = s.googleView()
 	view.WhatsApp = s.whatsAppView()
+	view.HomeAssistant = s.homeAssistantView()
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := templates.ExecuteTemplate(w, "status.html", view); err != nil {
@@ -279,6 +304,28 @@ func (s *Server) whatsAppView() WhatsAppView {
 			view.QR = template.URL("data:image/png;base64," + base64.StdEncoding.EncodeToString(png))
 			view.Refresh = true
 		}
+	}
+	return view
+}
+
+// homeAssistantView describes the MQTT entities.
+func (s *Server) homeAssistantView() HomeAssistantView {
+	if s.hass == nil {
+		return HomeAssistantView{}
+	}
+
+	status := s.hass.Status()
+	view := HomeAssistantView{
+		Wired:     true,
+		Enabled:   status.Enabled,
+		Connected: status.Connected,
+		Broker:    status.Broker,
+		Detail:    status.Detail,
+		Err:       status.Err,
+		Entities:  status.Entities,
+	}
+	if !status.LastPublish.IsZero() {
+		view.LastPublish = status.LastPublish.In(s.cfg.Location()).Format("2006-01-02 15:04")
 	}
 	return view
 }
@@ -455,6 +502,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		payload["whatsapp_linked"] = status.Linked()
 		payload["whatsapp_available"] = s.whatsapp.Available()
 		payload["whatsapp_error"] = status.Err
+	}
+	if s.hass != nil {
+		status := s.hass.Status()
+		payload["mqtt"] = status.Detail
+		payload["mqtt_enabled"] = status.Enabled
+		payload["mqtt_connected"] = status.Connected
+		payload["mqtt_error"] = status.Err
 	}
 	_ = json.NewEncoder(w).Encode(payload)
 }

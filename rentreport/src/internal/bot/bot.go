@@ -35,6 +35,7 @@ type Bot struct {
 	now       func() time.Time
 
 	onConnect func(*telegram.User)
+	onChange  func()
 	self      *telegram.User
 	offset    int64
 	lastPrune time.Time
@@ -55,6 +56,9 @@ type Options struct {
 	Now func() time.Time
 	// OnConnect is called once the bot token has been validated.
 	OnConnect func(*telegram.User)
+	// OnChange is called whenever the stored state moved on, so the Home
+	// Assistant entities can be published without waiting for the next tick.
+	OnChange func()
 }
 
 // New builds a Bot, filling in the placeholder pipeline stages when none are
@@ -69,6 +73,7 @@ func New(opts Options) *Bot {
 		log:       opts.Logger,
 		now:       opts.Now,
 		onConnect: opts.OnConnect,
+		onChange:  opts.OnChange,
 
 		announcedChats: map[int64]bool{},
 	}
@@ -85,6 +90,14 @@ func New(opts Options) *Bot {
 		b.now = time.Now
 	}
 	return b
+}
+
+// changed reports that the pending confirmations or the receipt history moved
+// on. It is what keeps the Home Assistant entities in step with Telegram.
+func (b *Bot) changed() {
+	if b.onChange != nil {
+		b.onChange()
+	}
 }
 
 // Username returns the bot account name, empty until Run has connected.
@@ -198,6 +211,7 @@ func (b *Bot) prune() {
 	}
 	if removed > 0 {
 		b.log.Info("dropped expired confirmations", "count", removed)
+		b.changed()
 	}
 }
 

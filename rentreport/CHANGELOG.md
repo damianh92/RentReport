@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.5.0
+
+The add-on now reports itself to Home Assistant. Six entities appear on their
+own under a RentReport device, so the rent shows up on a dashboard and can
+drive automations.
+
+- MQTT discovery, with the broker credentials read from the Supervisor. The
+  Mosquitto add-on needs nothing but to be installed; `mqtt_host` points at an
+  external broker instead, and `mqtt_enabled` turns the whole thing off.
+- Entities: overall status, current period, last delivery, receipt count,
+  WhatsApp connectivity and Google Drive authorization. The current period
+  knows whether its receipt is already archived and delivered, which is what a
+  reminder automation needs.
+- The whole device lives in one retained topic, so an update costs a single
+  message. Nothing is published while nothing changes.
+- The entities go unavailable when the add-on stops, through a will message if
+  it stops the hard way, and are published again after a Home Assistant
+  restart, a broker restart or a reinstall.
+- A missing or unreachable broker only costs the entities; receipts keep being
+  archived and forwarded, and the panel says what is wrong.
+- The MQTT client is written against the 3.1.1 wire format rather than pulled
+  in as a dependency: it publishes, subscribes and reconnects, and nothing
+  else.
+- The panel has a Home Assistant section, and `/health` reports the broker.
+- Documentation: the entity table, a ready-made Markdown card, a reminder
+  automation and the recorder exclusion for the receipt list.
+
 ## 0.4.0
 
 The pipeline is complete: a receipt confirmed on Telegram is archived in

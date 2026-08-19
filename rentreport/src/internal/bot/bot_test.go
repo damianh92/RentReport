@@ -260,7 +260,7 @@ func TestReceiptFlow(t *testing.T) {
 	}
 
 	final := text(t, fake.lastCall(t, "editMessageText"))
-	if !strings.Contains(final, "2026-10 - Rent.jpg") || !strings.Contains(final, "not wired up yet") {
+	if !strings.Contains(final, "2026-10 - Rent.jpg") || !strings.Contains(final, "Google Drive archiving is not running") {
 		t.Errorf("final message should report the download and the missing Drive stage:\n%s", final)
 	}
 	if len(fake.callsTo("answerCallbackQuery")) != 2 {

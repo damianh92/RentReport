@@ -40,6 +40,11 @@ private Telegram group
 A receipt is never forwarded without an explicit confirmation in Telegram, and
 WhatsApp delivery only runs after the Drive upload succeeded.
 
+Six entities are published over MQTT discovery — status, current period, last
+delivery, receipt count, WhatsApp and Drive — so the rent can be shown on a
+dashboard and drive automations. They are a convenience: the pipeline works
+with no broker at all.
+
 ## Development
 
 The add-on is a plain Go module under `rentreport/src`:
@@ -69,4 +74,4 @@ try the flow before installing anything on the Pi.
 - [x] Telegram intake: photos, image files, PDFs, commands, confirmation flow
 - [x] Google Drive: OAuth authorization, folder tree, uploads
 - [x] WhatsApp: device linking via QR, image and document delivery
-- [ ] MQTT entities and the receipt list in the panel
+- [x] MQTT entities published to Home Assistant with discovery

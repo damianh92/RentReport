@@ -30,7 +30,7 @@ type ArchiveResult struct {
 	URL    string
 }
 
-// Archiver stores a receipt in Google Drive. Implemented in a later milestone.
+// Archiver stores a receipt in Google Drive.
 type Archiver interface {
 	// Available reports whether the archiver can run right now.
 	Available() bool
@@ -38,8 +38,7 @@ type Archiver interface {
 	Archive(ctx context.Context, period string, attachment Attachment) (ArchiveResult, error)
 }
 
-// Messenger forwards a receipt over WhatsApp. Implemented in a later
-// milestone.
+// Messenger forwards a receipt over WhatsApp.
 type Messenger interface {
 	// Available reports whether the WhatsApp session is linked and usable.
 	Available() bool
@@ -77,32 +76,32 @@ type Linker interface {
 	Link() error
 }
 
-// ErrNotWired is returned by the placeholder implementations that stand in for
-// milestones that are not built yet.
+// ErrNotWired is returned by the placeholders that stand in for a stage the
+// caller did not supply.
 var ErrNotWired = errors.New("not wired up yet")
 
-// UnwiredArchiver is the placeholder used until Google Drive is implemented.
+// UnwiredArchiver stands in when no archiver was supplied.
 type UnwiredArchiver struct{}
 
 // Available always reports false.
 func (UnwiredArchiver) Available() bool { return false }
 
 // Reason explains the placeholder.
-func (UnwiredArchiver) Reason() string { return "Google Drive archiving is not wired up yet." }
+func (UnwiredArchiver) Reason() string { return "Google Drive archiving is not running." }
 
 // Archive always fails with ErrNotWired.
 func (UnwiredArchiver) Archive(context.Context, string, Attachment) (ArchiveResult, error) {
 	return ArchiveResult{}, ErrNotWired
 }
 
-// UnwiredMessenger is the placeholder used until WhatsApp is implemented.
+// UnwiredMessenger stands in when no messenger was supplied.
 type UnwiredMessenger struct{}
 
 // Available always reports false.
 func (UnwiredMessenger) Available() bool { return false }
 
 // Reason explains the placeholder.
-func (UnwiredMessenger) Reason() string { return "WhatsApp delivery is not wired up yet." }
+func (UnwiredMessenger) Reason() string { return "WhatsApp delivery is not running." }
 
 // Send always fails with ErrNotWired.
 func (UnwiredMessenger) Send(context.Context, string, string, Attachment) error {
