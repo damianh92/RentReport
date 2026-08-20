@@ -5,6 +5,7 @@ import (
 
 	"rentreport/internal/period"
 	"rentreport/internal/store"
+	"rentreport/internal/whatsapp"
 )
 
 // historyLimit bounds the receipt list carried as an attribute. Attributes are
@@ -152,7 +153,7 @@ func (b *Bridge) statusState(receipts []store.Receipt) (string, statusAttributes
 	}
 	for _, check := range b.cfg.Checks() {
 		if !check.OK {
-			attributes.Missing = append(attributes.Missing, check.Name)
+			attributes.Missing = append(attributes.Missing, b.t.Render(check.Name))
 		}
 	}
 
@@ -223,7 +224,7 @@ func (b *Bridge) history(receipts []store.Receipt) []receiptEntry {
 
 func (b *Bridge) whatsappState() (string, whatsappAttributes) {
 	attributes := whatsappAttributes{
-		State:     "not running",
+		State:     b.t.T("wa.not_running"),
 		Recipient: b.cfg.WhatsAppRecipient,
 	}
 	if b.session == nil {
@@ -232,9 +233,9 @@ func (b *Bridge) whatsappState() (string, whatsappAttributes) {
 
 	status := b.session.Status()
 	attributes.State = string(status.State)
-	attributes.Detail = status.Detail
+	attributes.Detail = b.t.Render(status.Detail)
 	attributes.Phone = status.Phone
-	attributes.Error = status.Err
+	attributes.Error = b.errorText(status)
 
 	return onOff(b.session.Available()), attributes
 }
@@ -245,9 +246,23 @@ func (b *Bridge) driveAvailable() bool {
 
 func (b *Bridge) driveReason() string {
 	if b.drive == nil {
-		return "Google Drive archiving is not running."
+		return b.t.T("stage.drive.unwired")
 	}
-	return b.drive.Reason()
+	return b.t.Render(b.drive.Reason())
+}
+
+// errorText joins the explanation of a WhatsApp failure with whatever
+// WhatsApp itself said, which is not ours to translate.
+func (b *Bridge) errorText(status whatsapp.Status) string {
+	hint := b.t.Render(status.ErrHint)
+	switch {
+	case hint == "":
+		return status.Err
+	case status.Err == "":
+		return hint
+	default:
+		return hint + "\n" + status.Err
+	}
 }
 
 func (b *Bridge) whatsappAvailable() bool {

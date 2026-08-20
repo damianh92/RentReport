@@ -3,6 +3,8 @@ package bot
 import (
 	"context"
 	"errors"
+
+	"rentreport/internal/lang"
 )
 
 // Kind is the sort of file a receipt is, which decides how it is delivered
@@ -48,19 +50,20 @@ type Messenger interface {
 
 // Reasoner is implemented by pipeline stages that can explain why they are
 // unavailable. The explanation is shown to the user in Telegram, so it has to
-// say what to do about it.
+// say what to do about it — and it travels as a deferred message, since the
+// stage does not know the language.
 type Reasoner interface {
-	Reason() string
+	Reason() lang.Ref
 }
 
 // reasonFor asks a stage why it cannot run, falling back to a generic line.
-func reasonFor(stage any, fallback string) string {
+func reasonFor(stage any, fallback string) lang.Ref {
 	if reasoner, ok := stage.(Reasoner); ok {
-		if reason := reasoner.Reason(); reason != "" {
+		if reason := reasoner.Reason(); !reason.IsZero() {
 			return reason
 		}
 	}
-	return fallback
+	return lang.Msg(fallback)
 }
 
 // Fetcher is implemented by an Archiver that can read a receipt back out of
@@ -87,7 +90,7 @@ type UnwiredArchiver struct{}
 func (UnwiredArchiver) Available() bool { return false }
 
 // Reason explains the placeholder.
-func (UnwiredArchiver) Reason() string { return "Google Drive archiving is not running." }
+func (UnwiredArchiver) Reason() lang.Ref { return lang.Msg("stage.drive.unwired") }
 
 // Archive always fails with ErrNotWired.
 func (UnwiredArchiver) Archive(context.Context, string, Attachment) (ArchiveResult, error) {
@@ -101,7 +104,7 @@ type UnwiredMessenger struct{}
 func (UnwiredMessenger) Available() bool { return false }
 
 // Reason explains the placeholder.
-func (UnwiredMessenger) Reason() string { return "WhatsApp delivery is not running." }
+func (UnwiredMessenger) Reason() lang.Ref { return lang.Msg("stage.whatsapp.unwired") }
 
 // Send always fails with ErrNotWired.
 func (UnwiredMessenger) Send(context.Context, string, string, Attachment) error {

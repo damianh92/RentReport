@@ -19,6 +19,8 @@ import (
 	"rentreport/internal/config"
 	"rentreport/internal/store"
 	"rentreport/internal/whatsapp"
+
+	"rentreport/internal/lang"
 )
 
 // ---------------------------------------------------------------------------
@@ -210,7 +212,7 @@ func TestAnUnknownLastDeliveryEncodesAsNull(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestEveryEntityIsDiscoverable(t *testing.T) {
-	messages, err := discoveryMessages("0.5.0")
+	messages, err := discoveryMessages(lang.For(lang.Default), "0.5.0")
 	if err != nil {
 		t.Fatalf("discoveryMessages: %v", err)
 	}
@@ -339,9 +341,12 @@ func TestTheEntitiesAreAnnouncedAndKeptUpToDate(t *testing.T) {
 	cancel()
 	<-done
 
-	if got := broker.last(availabilityTopic); got == nil || string(got.payload) != payloadOffline {
-		t.Errorf("availability on shutdown = %v, want offline", got)
-	}
+	// The bridge has stopped, but the broker still has the last packet to
+	// read off the socket.
+	waitUntil(t, "the entities to be marked unavailable", func() bool {
+		got := broker.last(availabilityTopic)
+		return got != nil && string(got.payload) == payloadOffline && got.retain
+	})
 }
 
 func TestTheEntitiesCanBeSwitchedOff(t *testing.T) {
@@ -421,8 +426,8 @@ type fakeStage struct {
 	reason    string
 }
 
-func (f *fakeStage) Available() bool { return f.available }
-func (f *fakeStage) Reason() string  { return f.reason }
+func (f *fakeStage) Available() bool  { return f.available }
+func (f *fakeStage) Reason() lang.Ref { return lang.Msg(f.reason) }
 
 type fakeSession struct {
 	fakeStage

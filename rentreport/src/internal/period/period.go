@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"rentreport/internal/lang"
 )
 
 // Period is a rent month: the month the payment covers, which is not
@@ -64,17 +66,17 @@ func (p Period) String() string {
 func Parse(s string) (Period, error) {
 	year, month, ok := strings.Cut(strings.TrimSpace(s), "-")
 	if !ok {
-		return Period{}, fmt.Errorf("invalid period %q, expected YYYY-MM", s)
+		return Period{}, lang.Errorf("period.invalid", s)
 	}
 
 	y, err := strconv.Atoi(year)
 	if err != nil || y < 1970 || y > 9999 {
-		return Period{}, fmt.Errorf("invalid year in period %q", s)
+		return Period{}, lang.Errorf("period.invalid_year", s)
 	}
 
 	m, err := strconv.Atoi(month)
 	if err != nil || m < 1 || m > 12 {
-		return Period{}, fmt.Errorf("invalid month in period %q", s)
+		return Period{}, lang.Errorf("period.invalid_month", s)
 	}
 
 	return Period{Year: y, Month: time.Month(m)}, nil

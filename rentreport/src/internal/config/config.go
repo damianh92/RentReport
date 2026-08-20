@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"rentreport/internal/lang"
 )
 
 // DefaultPath is where the Supervisor renders the add-on options.
@@ -43,6 +45,9 @@ type Config struct {
 	// configured zone cannot be loaded.
 	location *time.Location
 	tzErr    error
+	// localeFallback records that the configured language was not one the
+	// add-on speaks, so start-up can say so instead of silently using English.
+	localeFallback string
 }
 
 // Defaults kept in sync with the options block of config.yaml.
@@ -107,7 +112,11 @@ func (c *Config) applyDefaults() {
 	if strings.TrimSpace(c.Timezone) == "" {
 		c.Timezone = defaultTimezone
 	}
-	if strings.TrimSpace(c.Locale) == "" {
+	c.Locale = strings.ToLower(strings.TrimSpace(c.Locale))
+	if !lang.Supported(c.Locale) {
+		if c.Locale != "" {
+			c.localeFallback = c.Locale
+		}
 		c.Locale = defaultLocale
 	}
 	if strings.TrimSpace(c.LogLevel) == "" {
@@ -157,6 +166,18 @@ func (c *Config) Location() *time.Location {
 	return c.location
 }
 
+// Lang returns the catalog of the configured language. Every user facing
+// string in the add-on is rendered through it.
+func (c *Config) Lang() *lang.Catalog {
+	return lang.For(c.Locale)
+}
+
+// UnknownLocale returns the language that was asked for and could not be
+// served, empty when the configured one was fine.
+func (c *Config) UnknownLocale() string {
+	return c.localeFallback
+}
+
 // SlogLevel maps the log_level option onto a slog level.
 func (c *Config) SlogLevel() slog.Level {
 	switch strings.ToLower(c.LogLevel) {
@@ -171,11 +192,13 @@ func (c *Config) SlogLevel() slog.Level {
 	}
 }
 
-// Check is a single setup requirement rendered on the status page.
+// Check is a single setup requirement rendered on the status page. Both texts
+// are deferred: config is loaded before the locale is known to anything, and
+// the same check is shown on the panel, on Telegram and in Home Assistant.
 type Check struct {
-	Name   string
+	Name   lang.Ref
 	OK     bool
-	Detail string
+	Detail lang.Ref
 }
 
 // Checks reports what is still missing before the add-on can do its job.
@@ -183,27 +206,27 @@ type Check struct {
 func (c *Config) Checks() []Check {
 	checks := []Check{
 		{
-			Name:   "Telegram bot token",
+			Name:   lang.Msg("check.token.name"),
 			OK:     c.TelegramToken != "",
 			Detail: telegramTokenDetail(c.TelegramToken),
 		},
 		{
-			Name:   "Telegram chat",
+			Name:   lang.Msg("check.chat.name"),
 			OK:     c.TelegramChatID != 0,
 			Detail: telegramChatDetail(c.TelegramChatID),
 		},
 		{
-			Name:   "Google OAuth client",
+			Name:   lang.Msg("check.google.name"),
 			OK:     c.GoogleClientID != "" && c.GoogleClientSecret != "",
 			Detail: googleClientDetail(c.GoogleClientID, c.GoogleClientSecret),
 		},
 		{
-			Name:   "WhatsApp recipient",
+			Name:   lang.Msg("check.recipient.name"),
 			OK:     phonePattern.MatchString(c.WhatsAppRecipient),
 			Detail: recipientDetail(c.WhatsAppRecipient),
 		},
 		{
-			Name:   "Time zone",
+			Name:   lang.Msg("check.timezone.name"),
 			OK:     c.tzErr == nil,
 			Detail: timezoneDetail(c.Timezone, c.tzErr),
 		},
@@ -221,46 +244,46 @@ func (c *Config) Ready() bool {
 	return true
 }
 
-func telegramTokenDetail(token string) string {
+func telegramTokenDetail(token string) lang.Ref {
 	if token == "" {
-		return "Not set. Create a bot with @BotFather and paste its token."
+		return lang.Msg("check.token.unset")
 	}
-	return "Set."
+	return lang.Msg("check.token.set")
 }
 
-func telegramChatDetail(chatID int64) string {
+func telegramChatDetail(chatID int64) lang.Ref {
 	if chatID == 0 {
-		return "Not set. Add the bot to your private group; the log will report the chat ID of any message it receives."
+		return lang.Msg("check.chat.unset")
 	}
-	return fmt.Sprintf("Listening to chat %d.", chatID)
+	return lang.Msg("check.chat.set", chatID)
 }
 
-func googleClientDetail(clientID, clientSecret string) string {
+func googleClientDetail(clientID, clientSecret string) lang.Ref {
 	switch {
 	case clientID == "" && clientSecret == "":
-		return "Not set. Create a Desktop app OAuth client with the drive.file scope."
+		return lang.Msg("check.google.unset")
 	case clientID == "":
-		return "Client ID is missing."
+		return lang.Msg("check.google.no_id")
 	case clientSecret == "":
-		return "Client secret is missing."
+		return lang.Msg("check.google.no_secret")
 	default:
-		return "Set. Authorization is completed from this panel."
+		return lang.Msg("check.google.set")
 	}
 }
 
-func recipientDetail(recipient string) string {
+func recipientDetail(recipient string) lang.Ref {
 	if recipient == "" {
-		return "Not set. Use the international format, for example +5491122334455."
+		return lang.Msg("check.recipient.unset")
 	}
 	if !phonePattern.MatchString(recipient) {
-		return fmt.Sprintf("%q is not a valid international phone number.", recipient)
+		return lang.Msg("check.recipient.invalid", recipient)
 	}
-	return fmt.Sprintf("Receipts will be sent to %s.", recipient)
+	return lang.Msg("check.recipient.set", recipient)
 }
 
-func timezoneDetail(name string, err error) string {
+func timezoneDetail(name string, err error) lang.Ref {
 	if err != nil {
-		return fmt.Sprintf("%q could not be loaded, falling back to UTC.", name)
+		return lang.Msg("check.timezone.failed", name)
 	}
-	return name
+	return lang.Msg("check.timezone.ok", name)
 }

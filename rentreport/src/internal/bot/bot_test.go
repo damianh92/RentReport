@@ -16,6 +16,8 @@ import (
 	"rentreport/internal/config"
 	"rentreport/internal/store"
 	"rentreport/internal/telegram"
+
+	"rentreport/internal/lang"
 )
 
 const testChatID int64 = -1001234567890
@@ -260,7 +262,7 @@ func TestReceiptFlow(t *testing.T) {
 	}
 
 	final := text(t, fake.lastCall(t, "editMessageText"))
-	if !strings.Contains(final, "2026-10 - Rent.jpg") || !strings.Contains(final, "Google Drive archiving is not running") {
+	if !strings.Contains(final, "2026-10 - Rent.jpg") || !strings.Contains(final, b.t.T("stage.drive.unwired")) {
 		t.Errorf("final message should report the download and the missing Drive stage:\n%s", final)
 	}
 	if len(fake.callsTo("answerCallbackQuery")) != 2 {
@@ -306,7 +308,7 @@ func TestCancelLeavesNothingBehind(t *testing.T) {
 	if fake.downloadCount() != 0 {
 		t.Error("cancelling must not download anything")
 	}
-	if final := text(t, fake.lastCall(t, "editMessageText")); !strings.Contains(final, "Cancelled") {
+	if final := text(t, fake.lastCall(t, "editMessageText")); final != b.t.T("bot.cancelled.long") {
 		t.Errorf("cancel message = %q", final)
 	}
 }
@@ -391,7 +393,7 @@ func TestUnsupportedFileIsRejected(t *testing.T) {
 	if st.PendingCount() != 0 {
 		t.Error("an unsupported file must not create a pending confirmation")
 	}
-	if reply := text(t, fake.lastCall(t, "sendMessage")); !strings.Contains(reply, "cannot archive") {
+	if reply := text(t, fake.lastCall(t, "sendMessage")); !strings.Contains(reply, "text/plain") {
 		t.Errorf("reply = %q", reply)
 	}
 }
@@ -445,7 +447,62 @@ func TestExpiredConfirmationIsHandled(t *testing.T) {
 	if fake.downloadCount() != 0 {
 		t.Error("an expired confirmation must not download anything")
 	}
-	if edited := text(t, fake.lastCall(t, "editMessageText")); !strings.Contains(edited, "no longer active") {
+	if edited := text(t, fake.lastCall(t, "editMessageText")); edited != b.t.T("bot.expired.long") {
 		t.Errorf("edited message = %q", edited)
+	}
+}
+
+// testNow pins the clock for the command tests, which do not care about it.
+var testNow = time.Date(2026, time.September, 5, 10, 0, 0, 0, time.UTC)
+
+// TestEitherLanguageCommandsTheBot is what makes the locale option safe to
+// change: whatever it says, the words the user already has in their muscle
+// memory keep working.
+func TestEitherLanguageCommandsTheBot(t *testing.T) {
+	for _, typed := range []string{"/status", "/estado", "/status@rentbot", "/ESTADO"} {
+		t.Run(typed, func(t *testing.T) {
+			fake := newFakeTelegram(nil)
+			b, _ := newTestBot(t, fake, testNow)
+
+			b.handleUpdate(context.Background(), commandUpdate(1, typed))
+
+			reply := text(t, fake.lastCall(t, "sendMessage"))
+			if !strings.Contains(reply, b.t.T("bot.status.setup")) {
+				t.Errorf("%s did not answer with the status: %q", typed, reply)
+			}
+		})
+	}
+}
+
+// TestAnUnknownCommandIsNotSilentlyIgnored guards the other side of the alias
+// table: a word no language uses has to say so rather than do nothing.
+func TestAnUnknownCommandIsNotSilentlyIgnored(t *testing.T) {
+	fake := newFakeTelegram(nil)
+	b, _ := newTestBot(t, fake, testNow)
+
+	b.handleUpdate(context.Background(), commandUpdate(1, "/nonsense"))
+
+	if reply := text(t, fake.lastCall(t, "sendMessage")); reply != b.t.T("bot.unknown_command") {
+		t.Errorf("reply = %q, want the unknown command message", reply)
+	}
+}
+
+// TestTheCommandMenuFollowsTheLocale checks what Telegram is told to show. The
+// test bot is configured in Spanish, so the menu has to be too.
+func TestTheCommandMenuFollowsTheLocale(t *testing.T) {
+	fake := newFakeTelegram(nil)
+	b, _ := newTestBot(t, fake, testNow)
+
+	menu := commandMenu(b.t)
+	if len(menu) != len(lang.CommandKeys()) {
+		t.Fatalf("%d commands published, want %d", len(menu), len(lang.CommandKeys()))
+	}
+	if menu[0].Command != "estado" {
+		t.Errorf("the menu starts with /%s, want the Spanish name", menu[0].Command)
+	}
+	for _, command := range menu {
+		if command.Description == "" || strings.HasPrefix(command.Description, "!") {
+			t.Errorf("/%s has no description: %q", command.Command, command.Description)
+		}
 	}
 }

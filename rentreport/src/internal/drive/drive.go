@@ -26,6 +26,7 @@ import (
 
 	"rentreport/internal/bot"
 	"rentreport/internal/google"
+	"rentreport/internal/lang"
 )
 
 const (
@@ -131,14 +132,14 @@ func (s *Service) Available() bool {
 }
 
 // Reason explains an unavailable service in words the user can act on.
-func (s *Service) Reason() string {
+func (s *Service) Reason() lang.Ref {
 	switch {
 	case !s.tokens.Configured():
-		return "Google Drive is not configured: set google_client_id and google_client_secret in the add-on options."
+		return lang.Msg("stage.drive.not_configured")
 	case !s.tokens.Authorized():
-		return "Google Drive is not authorized yet. Open the RentReport panel and connect your Google account."
+		return lang.Msg("stage.drive.not_authorized")
 	default:
-		return ""
+		return lang.Ref{}
 	}
 }
 
@@ -161,7 +162,7 @@ func (s *Service) ResetCache() {
 // a period replaces the previous file instead of piling up duplicates.
 func (s *Service) Archive(ctx context.Context, rentPeriod string, attachment bot.Attachment) (bot.ArchiveResult, error) {
 	if !s.Available() {
-		return bot.ArchiveResult{}, errors.New(s.Reason())
+		return bot.ArchiveResult{}, &lang.Error{Ref: s.Reason()}
 	}
 
 	year := rentPeriod
@@ -206,7 +207,7 @@ func (s *Service) Archive(ctx context.Context, rentPeriod string, attachment bot
 // uses: the bytes are read back from Drive instead of being kept around.
 func (s *Service) Fetch(ctx context.Context, fileID string) ([]byte, error) {
 	if !s.Available() {
-		return nil, errors.New(s.Reason())
+		return nil, &lang.Error{Ref: s.Reason()}
 	}
 
 	token, err := s.tokens.Token(ctx)
@@ -263,7 +264,7 @@ func (s *Service) EnsureFolder(ctx context.Context, year string) (string, string
 // CheckYear is what the panel calls to verify the whole path end to end.
 func (s *Service) CheckYear(ctx context.Context, year int) (string, error) {
 	if !s.Available() {
-		return "", errors.New(s.Reason())
+		return "", &lang.Error{Ref: s.Reason()}
 	}
 	_, link, err := s.EnsureFolder(ctx, strconv.Itoa(year))
 	return link, err

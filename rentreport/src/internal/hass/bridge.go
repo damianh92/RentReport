@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"rentreport/internal/config"
+	"rentreport/internal/lang"
 	"rentreport/internal/mqtt"
 	"rentreport/internal/store"
 	"rentreport/internal/whatsapp"
@@ -31,7 +32,7 @@ const (
 // Stage is a pipeline stage that can report whether it is usable and why not.
 type Stage interface {
 	Available() bool
-	Reason() string
+	Reason() lang.Ref
 }
 
 // Session is the WhatsApp side of the report.
@@ -43,10 +44,11 @@ type Session interface {
 // Status is what the panel shows about the Home Assistant entities.
 type Status struct {
 	// Enabled is false when the entities are switched off in the options.
-	Enabled     bool
-	Connected   bool
-	Broker      string
-	Detail      string
+	Enabled   bool
+	Connected bool
+	Broker    string
+	// Detail is a short status line, rendered by whoever displays it.
+	Detail      lang.Ref
 	Err         string
 	Entities    int
 	LastPublish time.Time
@@ -55,6 +57,7 @@ type Status struct {
 // Bridge publishes the add-on state to Home Assistant over MQTT.
 type Bridge struct {
 	cfg      *config.Config
+	t        *lang.Catalog
 	store    *store.Store
 	drive    Stage
 	session  Session
@@ -71,6 +74,14 @@ type Bridge struct {
 	client  *mqtt.Client
 	status  Status
 	lastDoc []byte
+
+	// speech serialises announce and goodbye, and gone stops an announcement
+	// that arrives too late. Home Assistant can restart at the moment the
+	// add-on is stopping, and the offline message has to be the last word:
+	// an announcement landing after it would leave the entities looking
+	// available with nothing behind them.
+	speech sync.Mutex
+	gone   bool
 }
 
 // Options configures a Bridge.
@@ -107,6 +118,7 @@ func New(opts Options) *Bridge {
 
 	return &Bridge{
 		cfg:      opts.Config,
+		t:        opts.Config.Lang(),
 		store:    opts.Store,
 		drive:    opts.Drive,
 		session:  opts.Session,
@@ -116,7 +128,7 @@ func New(opts Options) *Bridge {
 		log:      log,
 		now:      now,
 		nudge:    make(chan struct{}, 1),
-		status:   Status{Detail: "not started"},
+		status:   Status{Detail: lang.Msg("mqtt.not_started")},
 	}
 }
 
@@ -128,7 +140,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 		b.log.Info("home assistant entities are disabled in the options")
 		b.update(func(s *Status) {
 			s.Enabled = false
-			s.Detail = "disabled in the add-on options"
+			s.Detail = lang.Msg("mqtt.disabled")
 		})
 		return nil
 	}
@@ -190,7 +202,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 
 	b.update(func(s *Status) {
 		s.Connected = false
-		s.Detail = "stopped"
+		s.Detail = lang.Msg("mqtt.stopped")
 	})
 	return nil
 }
@@ -224,7 +236,7 @@ func (b *Bridge) waitForBroker(ctx context.Context) (Broker, bool) {
 			b.update(func(s *Status) {
 				s.Enabled = true
 				s.Broker = broker.String()
-				s.Detail = "connecting"
+				s.Detail = lang.Msg("mqtt.connecting")
 				s.Err = ""
 			})
 			return broker, true
@@ -241,7 +253,7 @@ func (b *Bridge) waitForBroker(ctx context.Context) (Broker, bool) {
 		}
 		b.update(func(s *Status) {
 			s.Enabled = true
-			s.Detail = "waiting for a broker"
+			s.Detail = lang.Msg("mqtt.waiting")
 			s.Err = err.Error()
 		})
 
@@ -271,12 +283,15 @@ func (b *Bridge) loop(ctx context.Context) {
 // every connection, so a broker that lost its retained messages, or a Home
 // Assistant that was reinstalled, recovers on its own.
 func (b *Bridge) announce() {
+	b.speech.Lock()
+	defer b.speech.Unlock()
+
 	client := b.current()
-	if client == nil {
+	if client == nil || b.gone {
 		return
 	}
 
-	messages, err := discoveryMessages(b.version)
+	messages, err := discoveryMessages(b.t, b.version)
 	if err != nil {
 		b.log.Error("building the entity definitions failed", "error", err)
 		return
@@ -295,7 +310,7 @@ func (b *Bridge) announce() {
 
 	b.update(func(s *Status) {
 		s.Connected = true
-		s.Detail = "connected"
+		s.Detail = lang.Msg("mqtt.connected")
 		s.Entities = len(messages)
 		s.Err = ""
 	})
@@ -359,6 +374,11 @@ func (b *Bridge) publishState(force bool) {
 // goodbye marks the entities unavailable on a clean stop, instead of leaving
 // that to the will message.
 func (b *Bridge) goodbye() {
+	b.speech.Lock()
+	defer b.speech.Unlock()
+
+	b.gone = true
+
 	client := b.current()
 	if client == nil || !client.Connected() {
 		return
@@ -380,9 +400,9 @@ func (b *Bridge) refresh(client *mqtt.Client) bool {
 	b.status.Connected = connected
 	b.status.Err = reason
 	if connected {
-		b.status.Detail = "connected"
+		b.status.Detail = lang.Msg("mqtt.connected")
 	} else {
-		b.status.Detail = "reconnecting"
+		b.status.Detail = lang.Msg("mqtt.reconnecting")
 	}
 	return connected
 }

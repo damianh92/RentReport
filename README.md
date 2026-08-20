@@ -45,6 +45,13 @@ delivery, receipt count, WhatsApp and Drive — so the rent can be shown on a
 dashboard and drive automations. They are a convenience: the pipeline works
 with no broker at all.
 
+Everything a person reads is available in English and Spanish, chosen with the
+`locale` option: the bot, the panel, the setup checklist and the entity names.
+The Telegram commands are translated too (`/estado`, `/reenviar`, …), and both
+languages are always accepted so changing the option breaks nothing. Entity IDs
+and state values stay English, since automations key off them, and so does the
+log.
+
 ## Development
 
 The add-on is a plain Go module under `rentreport/src`:
@@ -75,3 +82,4 @@ try the flow before installing anything on the Pi.
 - [x] Google Drive: OAuth authorization, folder tree, uploads
 - [x] WhatsApp: device linking via QR, image and document delivery
 - [x] MQTT entities published to Home Assistant with discovery
+- [x] English and Spanish throughout, including the Telegram commands

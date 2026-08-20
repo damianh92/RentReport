@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"rentreport/internal/lang"
 	"rentreport/internal/period"
 	"rentreport/internal/store"
 	"rentreport/internal/telegram"
@@ -59,9 +60,7 @@ func (b *Bot) authorized(ctx context.Context, msg *telegram.Message) bool {
 
 		if !b.announcedChats[chatID] {
 			b.announcedChats[chatID] = true
-			b.reply(ctx, msg, fmt.Sprintf(
-				"Setup: this chat has ID %d.\n\nPut it in the telegram_chat_id option of the add-on and restart it. Until then I ignore everything.",
-				chatID))
+			b.reply(ctx, msg, b.t.T("bot.chat_id", chatID))
 		}
 		return false
 	}
@@ -79,16 +78,28 @@ func (b *Bot) handleCommand(ctx context.Context, msg *telegram.Message) {
 		return
 	}
 
-	command := strings.ToLower(strings.TrimPrefix(fields[0], "/"))
+	typed := strings.ToLower(strings.TrimPrefix(fields[0], "/"))
 	// Commands are addressed as /status@mybot in groups.
-	if at := strings.Index(command, "@"); at >= 0 {
-		command = command[:at]
+	if at := strings.Index(typed, "@"); at >= 0 {
+		typed = typed[:at]
 	}
 	args := fields[1:]
 
-	switch command {
-	case "start", "help":
-		b.reply(ctx, msg, helpText)
+	// The command names of every language resolve to the same action, so
+	// changing the locale option does not break what the user is used to
+	// typing. /start is Telegram's own and belongs to no language.
+	action, known := lang.Action(typed)
+	if typed == "start" {
+		action, known = "help", true
+	}
+	if !known {
+		b.reply(ctx, msg, b.t.T("bot.unknown_command"))
+		return
+	}
+
+	switch action {
+	case "help":
+		b.reply(ctx, msg, b.t.T("bot.help"))
 	case "status":
 		b.reply(ctx, msg, b.statusText())
 	case "last":
@@ -101,20 +112,18 @@ func (b *Bot) handleCommand(ctx context.Context, msg *telegram.Message) {
 		b.commandResend(ctx, msg, args)
 	case "link":
 		b.commandLink(ctx, msg)
-	default:
-		b.reply(ctx, msg, "I do not know that command. Send /help for the list.")
 	}
 }
 
 // handleReceipt turns an incoming photo or document into a pending
 // confirmation. Nothing leaves the device until the user presses Confirm.
 func (b *Bot) handleReceipt(ctx context.Context, msg *telegram.Message) {
-	src, err := classify(msg)
+	src, rejected, err := classify(msg)
 	if err != nil {
 		if errors.Is(err, errNoAttachment) {
 			return
 		}
-		b.reply(ctx, msg, fmt.Sprintf("I cannot archive this file: %v.\n\nSend a photo, an image file or a PDF.", err))
+		b.reply(ctx, msg, b.t.Render(rejected))
 		return
 	}
 
@@ -138,7 +147,7 @@ func (b *Bot) handleReceipt(ctx context.Context, msg *telegram.Message) {
 		ChatID:           msg.Chat.ID,
 		Text:             b.promptText(pending, src.Warning),
 		ReplyToMessageID: msg.MessageID,
-		Keyboard:         keyboardFor(pending.ID),
+		Keyboard:         keyboardFor(b.t, pending.ID),
 	})
 	if err != nil {
 		b.log.Error("sending the confirmation prompt failed", "error", err)
@@ -148,7 +157,7 @@ func (b *Bot) handleReceipt(ctx context.Context, msg *telegram.Message) {
 	pending.PromptMsgID = sent.MessageID
 	if err := b.store.PutPending(pending); err != nil {
 		b.log.Error("storing the pending confirmation failed", "error", err)
-		b.editPrompt(ctx, pending, "I could not store this receipt, so the buttons would not survive a restart. Send it again.")
+		b.editPrompt(ctx, pending, b.t.T("bot.store_failed"))
 		return
 	}
 
@@ -166,10 +175,9 @@ func (b *Bot) handleCallback(ctx context.Context, query *telegram.CallbackQuery)
 
 	pending, found := b.store.Pending(id)
 	if !found {
-		b.answer(ctx, query.ID, "This confirmation is no longer active.")
+		b.answer(ctx, query.ID, b.t.T("bot.expired.short"))
 		if query.Message != nil {
-			b.edit(ctx, query.Message.Chat.ID, query.Message.MessageID,
-				"This confirmation is no longer active. Send the receipt again.")
+			b.edit(ctx, query.Message.Chat.ID, query.Message.MessageID, b.t.T("bot.expired.long"))
 		}
 		return
 	}
@@ -222,13 +230,13 @@ func (b *Bot) applyPeriod(ctx context.Context, pending store.Pending, target per
 	}
 
 	if err := b.client.EditMessage(ctx, pending.ChatID, pending.PromptMsgID,
-		b.promptText(pending, ""), keyboardFor(pending.ID)); err != nil {
+		b.promptText(pending, lang.Ref{}), keyboardFor(b.t, pending.ID)); err != nil {
 		b.log.Warn("refreshing the confirmation prompt failed", "error", err)
 	}
 }
 
 func (b *Bot) confirm(ctx context.Context, query *telegram.CallbackQuery, pending store.Pending) {
-	b.answer(ctx, query.ID, "Working on it")
+	b.answer(ctx, query.ID, b.t.T("bot.working.answer"))
 
 	// Drop the pending entry first so a double tap cannot run the pipeline
 	// twice.
@@ -236,7 +244,7 @@ func (b *Bot) confirm(ctx context.Context, query *telegram.CallbackQuery, pendin
 		b.log.Warn("clearing the pending confirmation failed", "error", err)
 	}
 
-	b.editPrompt(ctx, pending, fmt.Sprintf("Working on %s …", pending.FileName))
+	b.editPrompt(ctx, pending, b.t.T("bot.working.prompt", pending.FileName))
 	b.process(ctx, pending)
 }
 
@@ -245,8 +253,8 @@ func (b *Bot) cancel(ctx context.Context, query *telegram.CallbackQuery, pending
 		b.log.Warn("clearing the pending confirmation failed", "error", err)
 	}
 	b.changed()
-	b.answer(ctx, query.ID, "Cancelled")
-	b.editPrompt(ctx, pending, "Cancelled. Nothing was uploaded or sent.")
+	b.answer(ctx, query.ID, b.t.T("bot.cancelled.short"))
+	b.editPrompt(ctx, pending, b.t.T("bot.cancelled.long"))
 }
 
 // process runs the download, archive and delivery stages and reports the
@@ -260,7 +268,7 @@ func (b *Bot) process(ctx context.Context, pending store.Pending) {
 	data, err := b.client.Download(ctx, pending.FileID)
 	if err != nil {
 		log.Error("downloading the receipt failed", "error", err)
-		b.editPrompt(ctx, pending, "Could not download the receipt from Telegram:\n"+err.Error())
+		b.editPrompt(ctx, pending, b.t.T("bot.process.download_failed", err.Error()))
 		return
 	}
 	log.Info("receipt downloaded", "bytes", len(data), "file_name", pending.FileName)
@@ -273,17 +281,16 @@ func (b *Bot) process(ctx context.Context, pending store.Pending) {
 	}
 
 	if !b.archiver.Available() {
-		b.editPrompt(ctx, pending, fmt.Sprintf(
-			"Downloaded %s (%s), but nothing was uploaded or sent.\n\n%s",
-			attachment.FileName, humanSize(int64(len(data))),
-			reasonFor(b.archiver, "Google Drive is not available.")))
+		b.editPrompt(ctx, pending, b.t.T("bot.process.not_archived",
+			attachment.FileName, humanSize(b.t, int64(len(data))),
+			b.t.Render(reasonFor(b.archiver, "stage.drive.unavailable"))))
 		return
 	}
 
 	result, err := b.archiver.Archive(ctx, pending.Period, attachment)
 	if err != nil {
 		log.Error("archiving the receipt failed", "error", err)
-		b.editPrompt(ctx, pending, "Google Drive upload failed, so nothing was sent over WhatsApp:\n"+err.Error())
+		b.editPrompt(ctx, pending, b.t.T("bot.process.upload_failed", b.t.ErrorText(err)))
 		return
 	}
 	log.Info("receipt archived", "drive_file_id", result.FileID)
@@ -303,10 +310,9 @@ func (b *Bot) process(ctx context.Context, pending store.Pending) {
 	}
 
 	if !b.messenger.Available() {
-		b.editPrompt(ctx, pending, fmt.Sprintf(
-			"Archived %s in Drive.\n%s\n\nIt was not forwarded: %s",
+		b.editPrompt(ctx, pending, b.t.T("bot.process.not_forwarded",
 			attachment.FileName, result.URL,
-			reasonFor(b.messenger, "WhatsApp is not available.")))
+			b.t.Render(reasonFor(b.messenger, "stage.whatsapp.unavailable"))))
 		return
 	}
 
@@ -319,9 +325,8 @@ func (b *Bot) process(ctx context.Context, pending store.Pending) {
 			log.Warn("recording the receipt failed", "error", addErr)
 		}
 
-		b.editPrompt(ctx, pending, fmt.Sprintf(
-			"Archived %s in Drive.\n%s\n\nWhatsApp delivery failed: %v\nUse /resend to try again without uploading it twice.",
-			attachment.FileName, result.URL, err))
+		b.editPrompt(ctx, pending, b.t.T("bot.process.delivery_failed",
+			attachment.FileName, result.URL, b.t.ErrorText(err)))
 		return
 	}
 
@@ -333,8 +338,7 @@ func (b *Bot) process(ctx context.Context, pending store.Pending) {
 	}
 	log.Info("receipt delivered", "recipient", b.cfg.WhatsAppRecipient)
 
-	b.editPrompt(ctx, pending, fmt.Sprintf(
-		"Done.\n\nArchived %s in Drive and sent to %s at %s.\n%s",
+	b.editPrompt(ctx, pending, b.t.T("bot.process.done",
 		attachment.FileName,
 		b.cfg.WhatsAppRecipient,
 		delivered.In(b.cfg.Location()).Format("15:04"),
@@ -347,30 +351,30 @@ func (b *Bot) process(ctx context.Context, pending store.Pending) {
 
 func (b *Bot) commandPeriod(ctx context.Context, msg *telegram.Message, args []string) {
 	if len(args) == 0 {
-		b.reply(ctx, msg, "Use /period YYYY-MM, for example /period 2026-09.")
+		b.reply(ctx, msg, b.t.T("bot.period.usage"))
 		return
 	}
 
 	target, err := period.Parse(args[0])
 	if err != nil {
-		b.reply(ctx, msg, fmt.Sprintf("%v. Use /period YYYY-MM, for example /period 2026-09.", err))
+		b.reply(ctx, msg, b.t.T("bot.period.usage_error", b.t.ErrorText(err)))
 		return
 	}
 
 	pending, found := b.store.LatestPending(msg.Chat.ID)
 	if !found {
-		b.reply(ctx, msg, "No receipt is waiting for confirmation. Send one first.")
+		b.reply(ctx, msg, b.t.T("bot.period.nothing"))
 		return
 	}
 
 	b.applyPeriod(ctx, pending, target)
-	b.reply(ctx, msg, fmt.Sprintf("Period set to %s.", target.Format("{MONTH} {YYYY}", b.cfg.Locale)))
+	b.reply(ctx, msg, b.t.T("bot.period.set", target.Format("{MONTH} {YYYY}", b.cfg.Locale)))
 }
 
 func (b *Bot) commandCancel(ctx context.Context, msg *telegram.Message) {
 	pending, found := b.store.LatestPending(msg.Chat.ID)
 	if !found {
-		b.reply(ctx, msg, "Nothing to cancel.")
+		b.reply(ctx, msg, b.t.T("bot.cancel.nothing"))
 		return
 	}
 
@@ -378,8 +382,8 @@ func (b *Bot) commandCancel(ctx context.Context, msg *telegram.Message) {
 		b.log.Warn("clearing the pending confirmation failed", "error", err)
 	}
 	b.changed()
-	b.editPrompt(ctx, pending, "Cancelled. Nothing was uploaded or sent.")
-	b.reply(ctx, msg, "Cancelled.")
+	b.editPrompt(ctx, pending, b.t.T("bot.cancelled.long"))
+	b.reply(ctx, msg, b.t.T("bot.cancelled.reply"))
 }
 
 // commandResend sends an archived receipt again without uploading anything a
@@ -393,21 +397,21 @@ func (b *Bot) commandResend(ctx context.Context, msg *telegram.Message, args []s
 	}
 
 	if !b.messenger.Available() {
-		b.reply(ctx, msg, reasonFor(b.messenger, "WhatsApp is not available."))
+		b.reply(ctx, msg, b.t.Render(reasonFor(b.messenger, "stage.whatsapp.unavailable")))
 		return
 	}
 	fetcher, ok := b.archiver.(Fetcher)
 	if !ok || receipt.DriveFileID == "" {
-		b.reply(ctx, msg, "That receipt is not in Drive, so there is nothing to read back. Send it again instead.")
+		b.reply(ctx, msg, b.t.T("bot.resend.not_in_drive"))
 		return
 	}
 
-	b.reply(ctx, msg, fmt.Sprintf("Reading %s back from Drive …", receipt.FileName))
+	b.reply(ctx, msg, b.t.T("bot.resend.reading", receipt.FileName))
 
 	data, err := fetcher.Fetch(ctx, receipt.DriveFileID)
 	if err != nil {
 		b.log.Error("reading the receipt back from drive failed", "error", err, "period", receipt.Period)
-		b.reply(ctx, msg, "Could not read the receipt back from Drive:\n"+err.Error())
+		b.reply(ctx, msg, b.t.T("bot.resend.read_failed", b.t.ErrorText(err)))
 		return
 	}
 
@@ -425,7 +429,7 @@ func (b *Bot) commandResend(ctx context.Context, msg *telegram.Message, args []s
 		if addErr := b.store.AddReceipt(receipt); addErr != nil {
 			b.log.Warn("recording the receipt failed", "error", addErr)
 		}
-		b.reply(ctx, msg, "WhatsApp delivery failed:\n"+err.Error())
+		b.reply(ctx, msg, b.t.T("bot.resend.delivery_failed", b.t.ErrorText(err)))
 		return
 	}
 
@@ -438,7 +442,7 @@ func (b *Bot) commandResend(ctx context.Context, msg *telegram.Message, args []s
 	}
 	b.log.Info("receipt resent", "period", receipt.Period, "recipient", b.cfg.WhatsAppRecipient)
 
-	b.reply(ctx, msg, fmt.Sprintf("Sent %s to %s.", receipt.FileName, b.cfg.WhatsAppRecipient))
+	b.reply(ctx, msg, b.t.T("bot.resend.sent", receipt.FileName, b.cfg.WhatsAppRecipient))
 }
 
 // receiptToResend picks the receipt /resend refers to: the one of the period
@@ -447,7 +451,7 @@ func (b *Bot) receiptToResend(ctx context.Context, msg *telegram.Message, args [
 	if len(args) == 0 {
 		receipt, found := b.store.LatestReceipt()
 		if !found {
-			b.reply(ctx, msg, "No receipt has been archived yet.")
+			b.reply(ctx, msg, b.t.T("bot.last.none"))
 			return store.Receipt{}, false
 		}
 		return receipt, true
@@ -455,13 +459,13 @@ func (b *Bot) receiptToResend(ctx context.Context, msg *telegram.Message, args [
 
 	target, err := period.Parse(args[0])
 	if err != nil {
-		b.reply(ctx, msg, fmt.Sprintf("%v. Use /resend YYYY-MM, or /resend on its own for the last one.", err))
+		b.reply(ctx, msg, b.t.T("bot.resend.usage_error", b.t.ErrorText(err)))
 		return store.Receipt{}, false
 	}
 
 	receipt, found := b.store.ReceiptFor(target.String())
 	if !found {
-		b.reply(ctx, msg, fmt.Sprintf("No receipt was archived for %s.", target))
+		b.reply(ctx, msg, b.t.T("bot.resend.none_for_period", target.String()))
 		return store.Receipt{}, false
 	}
 	return receipt, true
@@ -471,21 +475,21 @@ func (b *Bot) receiptToResend(ctx context.Context, msg *telegram.Message, args [
 // shown on the panel: it has to be scanned by the phone this chat is on.
 func (b *Bot) commandLink(ctx context.Context, msg *telegram.Message) {
 	if b.messenger.Available() {
-		b.reply(ctx, msg, "WhatsApp is already linked. Unlink it from the RentReport panel first if you want to use another phone.")
+		b.reply(ctx, msg, b.t.T("bot.link.already"))
 		return
 	}
 
 	linker, ok := b.messenger.(Linker)
 	if !ok {
-		b.reply(ctx, msg, reasonFor(b.messenger, "WhatsApp is not available."))
+		b.reply(ctx, msg, b.t.Render(reasonFor(b.messenger, "stage.whatsapp.unavailable")))
 		return
 	}
 
 	if err := linker.Link(); err != nil {
-		b.reply(ctx, msg, "Could not start the linking: "+err.Error())
+		b.reply(ctx, msg, b.t.T("bot.link.failed", b.t.ErrorText(err)))
 		return
 	}
-	b.reply(ctx, msg, "Open the RentReport panel in Home Assistant and scan the QR code with WhatsApp on your phone (Settings, Linked devices).")
+	b.reply(ctx, msg, b.t.T("bot.link.scan"))
 }
 
 // Notify sends an unprompted message to the configured chat. It is how a
@@ -515,29 +519,30 @@ func (b *Bot) statusText() string {
 	current := period.For(now, b.cfg.RolloverDay)
 
 	var sb strings.Builder
-	sb.WriteString("RentReport status\n\nSetup\n")
+	sb.WriteString(b.t.T("bot.status.title"))
+	sb.WriteString(b.t.T("bot.status.setup"))
 	for _, check := range b.cfg.Checks() {
-		sb.WriteString(fmt.Sprintf("  %s %s\n", mark(check.OK), check.Name))
+		sb.WriteString(fmt.Sprintf("  %s %s\n", mark(check.OK), b.t.Render(check.Name)))
 	}
 
-	sb.WriteString("\nPipeline\n")
-	sb.WriteString(stageLine("Google Drive", b.archiver))
-	sb.WriteString(stageLine("WhatsApp", b.messenger))
+	sb.WriteString(b.t.T("bot.status.pipeline"))
+	sb.WriteString(b.stageLine("bot.status.drive", b.archiver, "stage.drive.unavailable"))
+	sb.WriteString(b.stageLine("bot.status.whatsapp", b.messenger, "stage.whatsapp.unavailable"))
 
-	sb.WriteString("\nPeriod\n")
-	sb.WriteString(fmt.Sprintf("  Now:     %s (%s)\n", now.Format("2006-01-02 15:04"), b.cfg.Timezone))
-	sb.WriteString(fmt.Sprintf("  Current: %s (%s)\n", current.Format("{MONTH} {YYYY}", b.cfg.Locale), current))
-	sb.WriteString(fmt.Sprintf("  Rollover on day %d\n", b.cfg.RolloverDay))
+	sb.WriteString(b.t.T("bot.status.period"))
+	sb.WriteString(b.t.T("bot.status.now", now.Format("2006-01-02 15:04"), b.cfg.Timezone))
+	sb.WriteString(b.t.T("bot.status.current", current.Format("{MONTH} {YYYY}", b.cfg.Locale), current.String()))
+	sb.WriteString(b.t.T("bot.status.rollover", b.cfg.RolloverDay))
 
-	sb.WriteString(fmt.Sprintf("\nPending confirmations: %d\n", b.store.PendingCount()))
-	sb.WriteString(fmt.Sprintf("Archived receipts: %d", len(b.store.Receipts())))
+	sb.WriteString(b.t.T("bot.status.pending", b.store.PendingCount()))
+	sb.WriteString(b.t.T("bot.status.receipts", len(b.store.Receipts())))
 	return sb.String()
 }
 
 func (b *Bot) lastReceiptText() string {
 	receipt, found := b.store.LatestReceipt()
 	if !found {
-		return "No receipt has been archived yet."
+		return b.t.T("bot.last.none")
 	}
 
 	label := receipt.Period
@@ -546,19 +551,19 @@ func (b *Bot) lastReceiptText() string {
 	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Last receipt: %s (%s)\n", label, receipt.Period))
-	sb.WriteString(fmt.Sprintf("File:      %s (%s)\n", receipt.FileName, humanSize(receipt.Size)))
-	sb.WriteString(fmt.Sprintf("Archived:  %s\n", receipt.ArchivedAt.In(b.cfg.Location()).Format("2006-01-02 15:04")))
+	sb.WriteString(b.t.T("bot.last.period", label, receipt.Period))
+	sb.WriteString(b.t.T("bot.last.file", receipt.FileName, humanSize(b.t, receipt.Size)))
+	sb.WriteString(b.t.T("bot.last.archived", receipt.ArchivedAt.In(b.cfg.Location()).Format("2006-01-02 15:04")))
 	if receipt.DeliveredAt != nil {
-		sb.WriteString(fmt.Sprintf("Delivered: %s\n", receipt.DeliveredAt.In(b.cfg.Location()).Format("2006-01-02 15:04")))
+		sb.WriteString(b.t.T("bot.last.delivered", receipt.DeliveredAt.In(b.cfg.Location()).Format("2006-01-02 15:04")))
 	} else {
-		sb.WriteString("Delivered: not yet\n")
+		sb.WriteString(b.t.T("bot.last.not_delivered"))
 	}
 	if receipt.DriveURL != "" {
 		sb.WriteString(receipt.DriveURL)
 	}
 	if receipt.Error != "" {
-		sb.WriteString("\nLast error: " + receipt.Error)
+		sb.WriteString(b.t.T("bot.last.error", receipt.Error))
 	}
 	return strings.TrimRight(sb.String(), "\n")
 }
@@ -582,7 +587,7 @@ func (b *Bot) captionFor(rawPeriod string) string {
 }
 
 // promptText renders the confirmation message of a pending receipt.
-func (b *Bot) promptText(pending store.Pending, warning string) string {
+func (b *Bot) promptText(pending store.Pending, warning lang.Ref) string {
 	label, year := pending.Period, b.now().Year()
 	if parsed, err := period.Parse(pending.Period); err == nil {
 		label = parsed.Format("{MONTH} {YYYY}", b.cfg.Locale)
@@ -590,23 +595,23 @@ func (b *Bot) promptText(pending store.Pending, warning string) string {
 	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Rent receipt — %s\n\n", label))
-	sb.WriteString(fmt.Sprintf("File:      %s (%s)\n", pending.FileName, humanSize(pending.Size)))
-	sb.WriteString(fmt.Sprintf("Drive:     %s/%d\n", b.cfg.DriveFolderName, year))
-	sb.WriteString(fmt.Sprintf("WhatsApp:  %s\n", b.cfg.WhatsAppRecipient))
+	sb.WriteString(b.t.T("bot.prompt.title", label))
+	sb.WriteString(b.t.T("bot.prompt.file", pending.FileName, humanSize(b.t, pending.Size)))
+	sb.WriteString(b.t.T("bot.prompt.drive", b.cfg.DriveFolderName, year))
+	sb.WriteString(b.t.T("bot.prompt.whatsapp", b.cfg.WhatsAppRecipient))
 	if pending.RequestedBy != "" {
-		sb.WriteString(fmt.Sprintf("From:      %s\n", pending.RequestedBy))
+		sb.WriteString(b.t.T("bot.prompt.from", pending.RequestedBy))
 	}
 
 	if existing, ok := b.store.ReceiptFor(pending.Period); ok {
-		sb.WriteString(fmt.Sprintf("\n⚠ A receipt for %s was already archived on %s. Confirming replaces it.\n",
+		sb.WriteString(b.t.T("bot.prompt.replaces",
 			pending.Period, existing.ArchivedAt.In(b.cfg.Location()).Format("2006-01-02")))
 	}
-	if warning != "" {
-		sb.WriteString("\n⚠ " + warning + "\n")
+	if !warning.IsZero() {
+		sb.WriteString(b.t.T("bot.prompt.warning", b.t.Render(warning)))
 	}
 
-	sb.WriteString("\nConfirm to archive it in Drive and forward it over WhatsApp.")
+	sb.WriteString(b.t.T("bot.prompt.confirm"))
 	return sb.String()
 }
 
@@ -649,11 +654,12 @@ func mark(ok bool) string {
 }
 
 // stageLine renders one pipeline stage for /status, naming what is missing.
-func stageLine(name string, stage interface{ Available() bool }) string {
+func (b *Bot) stageLine(nameKey string, stage interface{ Available() bool }, fallback string) string {
+	name := b.t.T(nameKey)
 	if stage.Available() {
 		return fmt.Sprintf("  %s %s\n", mark(true), name)
 	}
-	return fmt.Sprintf("  %s %s — %s\n", mark(false), name, reasonFor(stage, "not available"))
+	return fmt.Sprintf("  %s %s — %s\n", mark(false), name, b.t.Render(reasonFor(stage, fallback)))
 }
 
 // Compile time guard: the placeholder stages must satisfy their interfaces.

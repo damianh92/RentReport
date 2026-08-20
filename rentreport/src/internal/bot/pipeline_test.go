@@ -10,6 +10,8 @@ import (
 
 	"rentreport/internal/store"
 	"rentreport/internal/telegram"
+
+	"rentreport/internal/lang"
 )
 
 // ---------------------------------------------------------------------------
@@ -32,11 +34,11 @@ func newFakeArchiver() *fakeArchiver {
 
 func (f *fakeArchiver) Available() bool { return f.available }
 
-func (f *fakeArchiver) Reason() string {
+func (f *fakeArchiver) Reason() lang.Ref {
 	if f.reason != "" {
-		return f.reason
+		return lang.Msg(f.reason)
 	}
-	return "the archive is unavailable"
+	return lang.Msg("stage.drive.not_authorized")
 }
 
 func (f *fakeArchiver) Archive(_ context.Context, _ string, attachment Attachment) (ArchiveResult, error) {
@@ -96,11 +98,11 @@ func newFakeMessenger() *fakeMessenger { return &fakeMessenger{available: true} 
 
 func (f *fakeMessenger) Available() bool { return f.available }
 
-func (f *fakeMessenger) Reason() string {
+func (f *fakeMessenger) Reason() lang.Ref {
 	if f.reason != "" {
-		return f.reason
+		return lang.Msg(f.reason)
 	}
-	return "WhatsApp is not linked yet"
+	return lang.Msg("stage.whatsapp.not_linked")
 }
 
 func (f *fakeMessenger) Send(_ context.Context, recipient, caption string, attachment Attachment) error {
@@ -227,7 +229,7 @@ func TestAFailedDeliveryKeepsTheArchivedReceipt(t *testing.T) {
 	}
 
 	last := text(t, fake.lastCall(t, "editMessageText"))
-	if !strings.Contains(last, "/resend") {
+	if !strings.Contains(last, "/"+b.t.T("cmd.resend.name")) {
 		t.Errorf("the failure message does not say how to retry: %q", last)
 	}
 }
@@ -302,13 +304,13 @@ func TestAnUnavailableStageExplainsItself(t *testing.T) {
 
 	archiver, messenger := newFakeArchiver(), newFakeMessenger()
 	archiver.available = false
-	archiver.reason = "Google Drive is not authorized yet."
+	archiver.reason = "stage.drive.not_authorized"
 
 	b, st := newTestBotWith(t, fake, now, archiver, messenger)
 	confirmReceipt(t, b, st)
 
 	last := text(t, fake.lastCall(t, "editMessageText"))
-	if !strings.Contains(last, "not authorized") {
+	if !strings.Contains(last, b.t.T("stage.drive.not_authorized")) {
 		t.Errorf("message = %q, want it to carry the reason the stage gave", last)
 	}
 	if len(messenger.delivered()) != 0 {
@@ -317,7 +319,7 @@ func TestAnUnavailableStageExplainsItself(t *testing.T) {
 
 	b.handleUpdate(context.Background(), commandUpdate(3, "/status"))
 	status := text(t, fake.lastCall(t, "sendMessage"))
-	if !strings.Contains(status, "not authorized") {
+	if !strings.Contains(status, b.t.T("stage.drive.not_authorized")) {
 		t.Errorf("/status = %q, want it to name what is missing", status)
 	}
 }

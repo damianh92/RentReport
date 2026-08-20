@@ -3,10 +3,12 @@ package bot
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 
+	"rentreport/internal/lang"
 	"rentreport/internal/telegram"
 )
 
@@ -20,30 +22,33 @@ type source struct {
 	Kind     Kind
 	// Warning is a non blocking remark shown to the user, for example when a
 	// format survives archiving but previews badly on WhatsApp.
-	Warning string
+	Warning lang.Ref
 }
 
-// errNoAttachment means the message carried nothing to archive.
-var errNoAttachment = fmt.Errorf("message carries no photo or document")
+// errNoAttachment means the message carried nothing to archive. It is never
+// shown: a message with no file in it is simply not for us.
+var errNoAttachment = errors.New("message carries no photo or document")
 
 // classify decides whether a message carries a receipt this add-on can handle.
+// A rejection comes back as a message to send rather than as an error, since
+// it is written for the user and not for the log.
 //
 // Photos are recompressed by Telegram and always arrive as JPEG. Files sent as
 // documents keep their original bytes, which is the better way to send a
 // receipt, and are the only way a PDF can arrive.
-func classify(msg *telegram.Message) (source, error) {
+func classify(msg *telegram.Message) (source, lang.Ref, error) {
 	if photo := msg.LargestPhoto(); photo != nil {
 		return source{
 			FileID:   photo.FileID,
 			MIMEType: "image/jpeg",
 			Size:     photo.FileSize,
 			Kind:     KindImage,
-		}, nil
+		}, lang.Ref{}, nil
 	}
 
 	doc := msg.Document
 	if doc == nil {
-		return source{}, errNoAttachment
+		return source{}, lang.Ref{}, errNoAttachment
 	}
 
 	mime := strings.ToLower(strings.TrimSpace(doc.MimeType))
@@ -65,15 +70,19 @@ func classify(msg *telegram.Message) (source, error) {
 		s.Kind = KindImage
 		// iPhone sends HEIC when a photo is attached as a file. Drive keeps it
 		// happily, WhatsApp does not preview it.
-		s.Warning = "This is a HEIC file. It will be archived as is, but WhatsApp may not preview it. Sending it as a normal photo avoids that."
+		s.Warning = lang.Msg("bot.file.heic")
 	case strings.HasPrefix(mime, "image/"):
 		s.Kind = KindImage
 	default:
-		return source{}, fmt.Errorf("unsupported file type %q", mime)
+		return source{}, lang.Msg("bot.file.unsupported", mime), errUnsupported
 	}
 
-	return s, nil
+	return s, lang.Ref{}, nil
 }
+
+// errUnsupported means the file is not one the add-on can archive. The Ref
+// returned alongside it is what the user reads.
+var errUnsupported = errors.New("unsupported file type")
 
 // mimeFromName guesses a type for clients that omit it.
 func mimeFromName(name string) string {
@@ -130,10 +139,10 @@ func newID() string {
 }
 
 // humanSize renders a byte count for humans.
-func humanSize(n int64) string {
+func humanSize(t *lang.Catalog, n int64) string {
 	switch {
 	case n <= 0:
-		return "unknown size"
+		return t.T("bot.file.unknown_size")
 	case n < 1024:
 		return fmt.Sprintf("%d B", n)
 	case n < 1024*1024:
@@ -143,44 +152,35 @@ func humanSize(n int64) string {
 	}
 }
 
-// commandMenu is published to Telegram clients as the bot command list.
-func commandMenu() []telegram.BotCommand {
-	return []telegram.BotCommand{
-		{Command: "status", Description: "Show setup and pipeline status"},
-		{Command: "last", Description: "Show the most recent archived receipt"},
-		{Command: "period", Description: "Set the period of the pending receipt, e.g. /period 2026-09"},
-		{Command: "cancel", Description: "Discard the pending receipt"},
-		{Command: "resend", Description: "Send the last archived receipt again"},
-		{Command: "link", Description: "Link or re-link the WhatsApp session"},
-		{Command: "help", Description: "Show what this bot does"},
+// commandMenu is published to Telegram clients as the bot command list. Only
+// the configured language is registered, so the menu stays short; the bot
+// itself answers the command names of every language it speaks.
+func commandMenu(t *lang.Catalog) []telegram.BotCommand {
+	commands := t.Commands()
+
+	menu := make([]telegram.BotCommand, 0, len(commands))
+	for _, command := range commands {
+		menu = append(menu, telegram.BotCommand{
+			Command:     command.Name,
+			Description: command.Description,
+		})
 	}
+	return menu
 }
 
-const helpText = `RentReport archives your rent receipts and forwards them to your landlord.
-
-Send a photo, an image file or a PDF to this group and I will ask you to
-confirm the rent period before anything leaves the device. Sending the receipt
-as a file instead of a photo keeps the original quality.
-
-Commands:
-/status  setup and pipeline status
-/last    most recent archived receipt
-/period  set the period of the pending receipt, e.g. /period 2026-09
-/cancel  discard the pending receipt
-/resend  send the last archived receipt again
-/link    link or re-link the WhatsApp session`
-
-// keyboardFor builds the confirmation buttons for a pending receipt.
-func keyboardFor(id string) *telegram.InlineKeyboardMarkup {
+// keyboardFor builds the confirmation buttons for a pending receipt. The
+// callback data is an internal identifier and stays the same in every
+// language, so a prompt sent before the option changed still works.
+func keyboardFor(t *lang.Catalog, id string) *telegram.InlineKeyboardMarkup {
 	return &telegram.InlineKeyboardMarkup{
 		InlineKeyboard: [][]telegram.InlineKeyboardButton{
 			{
-				{Text: "◀ Previous month", CallbackData: "sh:" + id + ":-1"},
-				{Text: "Next month ▶", CallbackData: "sh:" + id + ":1"},
+				{Text: t.T("bot.button.previous"), CallbackData: "sh:" + id + ":-1"},
+				{Text: t.T("bot.button.next"), CallbackData: "sh:" + id + ":1"},
 			},
 			{
-				{Text: "✅ Confirm", CallbackData: "ok:" + id},
-				{Text: "✖ Cancel", CallbackData: "no:" + id},
+				{Text: t.T("bot.button.confirm"), CallbackData: "ok:" + id},
+				{Text: t.T("bot.button.cancel"), CallbackData: "no:" + id},
 			},
 		},
 	}

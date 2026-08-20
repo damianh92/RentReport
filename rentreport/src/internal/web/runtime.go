@@ -1,6 +1,10 @@
 package web
 
-import "sync"
+import (
+	"sync"
+
+	"rentreport/internal/lang"
+)
 
 // Runtime carries the live state of the background workers to the panel. It is
 // written by the workers and read by HTTP handlers, so every access is guarded.
@@ -14,8 +18,9 @@ type WorkerState struct {
 	// Enabled is false when the worker was never started, usually because it
 	// is not configured.
 	Enabled bool
-	// Detail is a short human readable status line.
-	Detail string
+	// Detail is a short status line, deferred so the panel renders it in the
+	// configured language.
+	Detail lang.Ref
 	// Err holds the reason the worker stopped, if it did.
 	Err string
 }
@@ -23,7 +28,7 @@ type WorkerState struct {
 // NewRuntime builds an empty runtime.
 func NewRuntime() *Runtime {
 	return &Runtime{
-		telegram: WorkerState{Detail: "not started"},
+		telegram: WorkerState{Detail: lang.Msg("tg.not_started")},
 	}
 }
 

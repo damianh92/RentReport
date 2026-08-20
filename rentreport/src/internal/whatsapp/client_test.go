@@ -3,8 +3,9 @@ package whatsapp
 import (
 	"context"
 	"path/filepath"
-	"strings"
 	"testing"
+
+	"rentreport/internal/lang"
 )
 
 func TestNormalizeNumber(t *testing.T) {
@@ -38,8 +39,8 @@ func TestASessionThatHasNotStartedSaysSo(t *testing.T) {
 	if client.Available() {
 		t.Error("a session that never ran reports itself available")
 	}
-	if !strings.Contains(client.Reason(), "starting") {
-		t.Errorf("reason = %q, want it to say the session is still starting", client.Reason())
+	if got := client.Reason(); got.Key != "stage.whatsapp.starting" {
+		t.Errorf("reason = %q, want it to say the session is still starting", got.Key)
 	}
 	if err := client.Link(); err == nil {
 		t.Error("Link succeeded before the session was opened")
@@ -61,17 +62,17 @@ func TestStatusChangesReachTheListener(t *testing.T) {
 
 	client.publish(func(s *Status) {
 		s.State = StateNeedsLink
-		s.Detail = "scan the QR code"
+		s.Detail = lang.Msg("wa.scan_qr")
 	})
 	// The same state again is not a change and must not be republished, or
 	// the user would be notified over and over.
 	client.publish(func(s *Status) {
 		s.State = StateNeedsLink
-		s.Detail = "scan the QR code"
+		s.Detail = lang.Msg("wa.scan_qr")
 	})
 	client.publish(func(s *Status) {
 		s.State = StateLinked
-		s.Detail = "connected"
+		s.Detail = lang.Msg("wa.connected")
 	})
 
 	if len(seen) != 2 {

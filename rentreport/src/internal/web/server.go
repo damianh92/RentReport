@@ -11,11 +11,11 @@ import (
 	"html/template"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"time"
 
 	"rentreport/internal/config"
 	"rentreport/internal/hass"
+	"rentreport/internal/lang"
 	"rentreport/internal/period"
 	"rentreport/internal/store"
 	"rentreport/internal/whatsapp"
@@ -25,8 +25,6 @@ import (
 
 //go:embed templates/*.html
 var templateFS embed.FS
-
-var templates = template.Must(template.ParseFS(templateFS, "templates/*.html"))
 
 // maxFormBytes bounds a panel form submission. The only field is an
 // authorization code.
@@ -46,7 +44,7 @@ type GoogleAuth interface {
 // WhatsAppSession is the WhatsApp session, driven from the panel.
 type WhatsAppSession interface {
 	Available() bool
-	Reason() string
+	Reason() lang.Ref
 	Status() whatsapp.Status
 	Link() error
 	Unlink(ctx context.Context) error
@@ -66,6 +64,8 @@ type DriveChecker interface {
 // Server renders the Ingress panel.
 type Server struct {
 	cfg       *config.Config
+	t         *lang.Catalog
+	templates *template.Template
 	store     *store.Store
 	runtime   *Runtime
 	google    GoogleAuth
@@ -97,8 +97,16 @@ func New(opts Options) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
+	catalog := opts.Config.Lang()
+
 	return &Server{
-		cfg:       opts.Config,
+		cfg: opts.Config,
+		t:   catalog,
+		// The templates carry the panel text through the "t" and "th"
+		// functions, so they are bound to one language at start-up.
+		templates: template.Must(template.New("panel").
+			Funcs(catalog.FuncMap()).
+			ParseFS(templateFS, "templates/*.html")),
 		store:     opts.Store,
 		runtime:   opts.Runtime,
 		google:    opts.Google,
@@ -132,7 +140,7 @@ type statusView struct {
 	Version         string
 	Uptime          string
 	Ready           bool
-	Checks          []config.Check
+	Checks          []checkView
 	LocalTime       string
 	Timezone        string
 	Period          string
@@ -143,7 +151,7 @@ type statusView struct {
 	FilenamePreview string
 	CaptionPreview  string
 	Recipient       string
-	Telegram        WorkerState
+	Telegram        TelegramView
 	PendingCount    int
 	Receipts        []receiptView
 
@@ -155,6 +163,20 @@ type statusView struct {
 	Notice    string
 	NoticeErr bool
 	NoticeURL string
+}
+
+// checkView is one setup requirement, rendered.
+type checkView struct {
+	Name   string
+	OK     bool
+	Detail string
+}
+
+// TelegramView is the Telegram section of the panel.
+type TelegramView struct {
+	Enabled bool
+	Detail  string
+	Err     string
 }
 
 // GoogleView is the Google Drive section of the panel.
@@ -229,7 +251,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, view statusView)
 	view.Version = s.version
 	view.Uptime = formatUptime(time.Since(s.startedAt))
 	view.Ready = s.cfg.Ready()
-	view.Checks = s.cfg.Checks()
+	view.Checks = s.checkViews()
 	view.LocalTime = now.Format("2006-01-02 15:04")
 	view.Timezone = s.cfg.Timezone
 	view.Period = current.String()
@@ -240,7 +262,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, view statusView)
 	view.FilenamePreview = current.Format(s.cfg.FilenameTemplate, s.cfg.Locale)
 	view.CaptionPreview = current.Format(s.cfg.WhatsAppCaption, s.cfg.Locale)
 	view.Recipient = s.cfg.WhatsAppRecipient
-	view.Telegram = s.runtime.Telegram()
+	view.Telegram = s.telegramView()
 	view.PendingCount = s.store.PendingCount()
 	view.Receipts = s.receiptViews()
 	view.Google = s.googleView()
@@ -248,8 +270,33 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, view statusView)
 	view.HomeAssistant = s.homeAssistantView()
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := templates.ExecuteTemplate(w, "status.html", view); err != nil {
+	if err := s.templates.ExecuteTemplate(w, "status.html", view); err != nil {
 		s.log.Error("rendering status page failed", "error", err)
+	}
+}
+
+// checkViews renders the setup checklist.
+func (s *Server) checkViews() []checkView {
+	checks := s.cfg.Checks()
+
+	views := make([]checkView, 0, len(checks))
+	for _, check := range checks {
+		views = append(views, checkView{
+			Name:   s.t.Render(check.Name),
+			OK:     check.OK,
+			Detail: s.t.Render(check.Detail),
+		})
+	}
+	return views
+}
+
+// telegramView renders the state of the polling worker.
+func (s *Server) telegramView() TelegramView {
+	state := s.runtime.Telegram()
+	return TelegramView{
+		Enabled: state.Enabled,
+		Detail:  s.t.Render(state.Detail),
+		Err:     state.Err,
 	}
 }
 
@@ -290,10 +337,10 @@ func (s *Server) whatsAppView() WhatsAppView {
 		Linked:    status.Linked(),
 		Available: s.whatsapp.Available(),
 		State:     string(status.State),
-		Detail:    status.Detail,
-		Err:       status.Err,
+		Detail:    s.t.Render(status.Detail),
+		Err:       s.errorText(status),
 		Phone:     status.Phone,
-		Reason:    s.whatsapp.Reason(),
+		Reason:    s.t.Render(s.whatsapp.Reason()),
 	}
 
 	if status.QR != "" {
@@ -320,7 +367,7 @@ func (s *Server) homeAssistantView() HomeAssistantView {
 		Enabled:   status.Enabled,
 		Connected: status.Connected,
 		Broker:    status.Broker,
-		Detail:    status.Detail,
+		Detail:    s.t.Render(status.Detail),
 		Err:       status.Err,
 		Entities:  status.Entities,
 	}
@@ -338,10 +385,10 @@ func (s *Server) handleWhatsAppLink(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.whatsapp.Link(); err != nil {
-		s.render(w, r, statusView{Notice: err.Error(), NoticeErr: true})
+		s.render(w, r, statusView{Notice: s.t.ErrorText(err), NoticeErr: true})
 		return
 	}
-	s.render(w, r, statusView{Notice: "Scan the QR code below with WhatsApp on your phone: Settings, Linked devices, Link a device."})
+	s.render(w, r, statusView{Notice: s.t.T("panel.notice.scan")})
 }
 
 // handleWhatsAppUnlink logs the companion device out.
@@ -355,10 +402,10 @@ func (s *Server) handleWhatsAppUnlink(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	if err := s.whatsapp.Unlink(ctx); err != nil {
-		s.render(w, r, statusView{Notice: err.Error(), NoticeErr: true})
+		s.render(w, r, statusView{Notice: s.t.ErrorText(err), NoticeErr: true})
 		return
 	}
-	s.render(w, r, statusView{Notice: "The phone was unlinked. Scan the new QR code to link one again."})
+	s.render(w, r, statusView{Notice: s.t.T("panel.notice.unlinked")})
 }
 
 // handleGoogleConnect exchanges the code the user pasted for a refresh token.
@@ -370,13 +417,13 @@ func (s *Server) handleGoogleConnect(w http.ResponseWriter, r *http.Request) {
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	if err := r.ParseForm(); err != nil {
-		s.render(w, r, statusView{Notice: "The form could not be read.", NoticeErr: true})
+		s.render(w, r, statusView{Notice: s.t.T("panel.notice.form_failed"), NoticeErr: true})
 		return
 	}
 
 	if err := s.google.Exchange(r.Context(), r.PostFormValue("code")); err != nil {
 		s.log.Warn("google authorization failed", "error", err)
-		s.render(w, r, statusView{Notice: err.Error(), NoticeErr: true})
+		s.render(w, r, statusView{Notice: s.t.ErrorText(err), NoticeErr: true})
 		return
 	}
 
@@ -387,7 +434,7 @@ func (s *Server) handleGoogleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("google drive authorized")
 
-	s.render(w, r, statusView{Notice: "Google Drive is connected. Receipts confirmed in Telegram are archived from now on."})
+	s.render(w, r, statusView{Notice: s.t.T("panel.notice.connected")})
 }
 
 // handleGoogleForget drops the stored token.
@@ -398,7 +445,7 @@ func (s *Server) handleGoogleForget(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.google.Forget(); err != nil {
-		s.render(w, r, statusView{Notice: err.Error(), NoticeErr: true})
+		s.render(w, r, statusView{Notice: s.t.ErrorText(err), NoticeErr: true})
 		return
 	}
 	if s.drive != nil {
@@ -406,7 +453,7 @@ func (s *Server) handleGoogleForget(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("google drive authorization forgotten")
 
-	s.render(w, r, statusView{Notice: "The stored authorization was deleted. Files already in Drive are untouched; remove the app from your Google account page to revoke its access as well."})
+	s.render(w, r, statusView{Notice: s.t.T("panel.notice.forgotten")})
 }
 
 // handleGoogleCheck creates the folder of the current year, which exercises
@@ -425,14 +472,43 @@ func (s *Server) handleGoogleCheck(w http.ResponseWriter, r *http.Request) {
 	link, err := s.drive.CheckYear(ctx, year)
 	if err != nil {
 		s.log.Warn("the drive check failed", "error", err)
-		s.render(w, r, statusView{Notice: err.Error(), NoticeErr: true})
+		s.render(w, r, statusView{Notice: s.t.ErrorText(err), NoticeErr: true})
 		return
 	}
 
 	s.render(w, r, statusView{
-		Notice:    fmt.Sprintf("Drive is reachable and %s/%s is ready.", s.cfg.DriveFolderName, strconv.Itoa(year)),
+		Notice:    s.t.T("panel.notice.drive_ok", s.cfg.DriveFolderName, year),
 		NoticeURL: link,
 	})
+}
+
+// receiptStatus names the outcome of a receipt. The stored value is an
+// identifier, so it is mapped rather than interpolated into a message key.
+func (s *Server) receiptStatus(status store.Status) string {
+	switch status {
+	case store.StatusDelivered:
+		return s.t.T("panel.receipt.delivered")
+	case store.StatusArchived:
+		return s.t.T("panel.receipt.archived")
+	case store.StatusFailed:
+		return s.t.T("panel.receipt.failed")
+	default:
+		return string(status)
+	}
+}
+
+// errorText joins the explanation of a WhatsApp failure with whatever
+// WhatsApp itself said, which is not ours to translate.
+func (s *Server) errorText(status whatsapp.Status) string {
+	hint := s.t.Render(status.ErrHint)
+	switch {
+	case hint == "":
+		return status.Err
+	case status.Err == "":
+		return hint
+	default:
+		return hint + "\n" + status.Err
+	}
 }
 
 // receiptViews renders the archived receipts for the panel table.
@@ -450,7 +526,7 @@ func (s *Server) receiptViews() []receiptView {
 			ArchivedAt: r.ArchivedAt.In(loc).Format("2006-01-02 15:04"),
 			Delivered:  "—",
 			DriveURL:   r.DriveURL,
-			Status:     string(r.Status),
+			Status:     s.receiptStatus(r.Status),
 			Error:      r.Error,
 		}
 		if parsed, err := period.Parse(r.Period); err == nil {
@@ -486,7 +562,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"version":        s.version,
 		"uptime_seconds": int(time.Since(s.startedAt).Seconds()),
 		"configured":     s.cfg.Ready(),
-		"telegram":       telegram.Detail,
+		"locale":         s.t.Locale(),
+		"telegram":       s.t.Render(telegram.Detail),
 		"telegram_error": telegram.Err,
 		"pending":        s.store.PendingCount(),
 		"receipts":       len(s.store.Receipts()),
@@ -501,11 +578,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		payload["whatsapp"] = string(status.State)
 		payload["whatsapp_linked"] = status.Linked()
 		payload["whatsapp_available"] = s.whatsapp.Available()
-		payload["whatsapp_error"] = status.Err
+		payload["whatsapp_error"] = s.errorText(status)
 	}
 	if s.hass != nil {
 		status := s.hass.Status()
-		payload["mqtt"] = status.Detail
+		payload["mqtt"] = s.t.Render(status.Detail)
 		payload["mqtt_enabled"] = status.Enabled
 		payload["mqtt_connected"] = status.Connected
 		payload["mqtt_error"] = status.Err

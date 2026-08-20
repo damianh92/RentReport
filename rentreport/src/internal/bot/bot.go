@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"rentreport/internal/config"
+	"rentreport/internal/lang"
 	"rentreport/internal/store"
 	"rentreport/internal/telegram"
 )
@@ -28,6 +29,7 @@ const (
 type Bot struct {
 	client    *telegram.Client
 	cfg       *config.Config
+	t         *lang.Catalog
 	store     *store.Store
 	archiver  Archiver
 	messenger Messenger
@@ -67,6 +69,7 @@ func New(opts Options) *Bot {
 	b := &Bot{
 		client:    opts.Client,
 		cfg:       opts.Config,
+		t:         opts.Config.Lang(),
 		store:     opts.Store,
 		archiver:  opts.Archiver,
 		messenger: opts.Messenger,
@@ -125,7 +128,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		b.onConnect(self)
 	}
 
-	if err := b.client.SetCommands(ctx, commandMenu()); err != nil {
+	if err := b.client.SetCommands(ctx, commandMenu(b.t)); err != nil {
 		// Cosmetic only: the commands still work without the menu.
 		b.log.Warn("publishing the command menu failed", "error", err)
 	}

@@ -1,0 +1,52 @@
+configuration:
+  telegram_token:
+    name: Token del bot de Telegram
+    description: Token de @BotFather. Desactivá el modo privacidad para que el bot vea las fotos del grupo.
+  telegram_chat_id:
+    name: ID del chat de Telegram
+    description: ID del grupo privado que el bot escucha. Ignora cualquier otro chat. Mandá un mensaje al grupo y leé el ID en el log del add-on.
+  google_client_id:
+    name: Client ID de Google
+    description: Client ID de OAuth de tipo Desktop app, con el permiso drive.file.
+  google_client_secret:
+    name: Client secret de Google
+    description: Client secret del mismo cliente OAuth.
+  drive_folder_name:
+    name: Carpeta de Drive
+    description: Carpeta donde se archivan los comprobantes. Puede ser una ruta anidada como Documentos/Alquiler. El año se agrega adentro.
+  filename_template:
+    name: Nombre de archivo
+    description: 'Nombre del archivo archivado, sin extensión. Marcadores: {YYYY} {YY} {MM} {M} {MONTH} {MON}.'
+  whatsapp_recipient:
+    name: Destinatario de WhatsApp
+    description: Número del propietario en formato internacional, por ejemplo +5491122334455.
+  whatsapp_caption:
+    name: Texto de WhatsApp
+    description: Texto que acompaña al comprobante. Mismos marcadores que el nombre de archivo.
+  mqtt_enabled:
+    name: Publicar entidades en Home Assistant
+    description: Publica el estado del add-on por MQTT discovery. Necesita un broker, normalmente el add-on Mosquitto broker.
+  mqtt_host:
+    name: Host MQTT
+    description: Dejalo vacío para usar el broker que provee Home Assistant.
+  mqtt_port:
+    name: Puerto MQTT
+    description: Dejalo en 0 para 1883, u 8883 con TLS.
+  mqtt_username:
+    name: Usuario MQTT
+    description: Solo hace falta con un broker externo.
+  mqtt_password:
+    name: Contraseña MQTT
+    description: Solo hace falta con un broker externo.
+  rollover_day:
+    name: Día de cambio de mes
+    description: Desde este día del mes, un comprobante cuenta para el mes siguiente.
+  timezone:
+    name: Zona horaria
+    description: Zona horaria con la que se decide el período, por ejemplo America/Argentina/Buenos_Aires.
+  locale:
+    name: Idioma
+    description: Idioma del bot, del panel y de los nombres de las entidades. Los nombres de meses en las plantillas también lo siguen.
+  log_level:
+    name: Nivel de log
+    description: Cuánto escribe el add-on en su log.

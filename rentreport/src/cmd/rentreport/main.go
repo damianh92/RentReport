@@ -25,6 +25,7 @@ import (
 	"rentreport/internal/drive"
 	"rentreport/internal/google"
 	"rentreport/internal/hass"
+	"rentreport/internal/lang"
 	"rentreport/internal/period"
 	"rentreport/internal/store"
 	"rentreport/internal/telegram"
@@ -94,7 +95,7 @@ func run() error {
 	log.Info("google drive stage",
 		"configured", googleAuth.Configured(), "authorized", googleAuth.Authorized())
 
-	notify := &notifier{log: log}
+	notify := &notifier{log: log, t: cfg.Lang()}
 	messenger := whatsapp.New(whatsapp.Options{
 		Path:       filepath.Join(dataDir, "whatsapp.db"),
 		DeviceName: "RentReport",
@@ -177,7 +178,7 @@ func run() error {
 func startTelegram(ctx context.Context, workers *sync.WaitGroup, log *slog.Logger, cfg *config.Config, state *store.Store, runtime *web.Runtime, archiver bot.Archiver, messenger bot.Messenger, onChange func()) *bot.Bot {
 	if cfg.TelegramToken == "" {
 		log.Warn("telegram_token is not set, the Telegram worker stays idle")
-		runtime.SetTelegram(web.WorkerState{Detail: "disabled, no bot token configured"})
+		runtime.SetTelegram(web.WorkerState{Detail: lang.Msg("tg.disabled")})
 		return nil
 	}
 
@@ -192,12 +193,12 @@ func startTelegram(ctx context.Context, workers *sync.WaitGroup, log *slog.Logge
 		OnConnect: func(user *telegram.User) {
 			runtime.SetTelegram(web.WorkerState{
 				Enabled: true,
-				Detail:  "connected as @" + user.Username,
+				Detail:  lang.Msg("tg.connected", user.Username),
 			})
 		},
 	})
 
-	runtime.SetTelegram(web.WorkerState{Detail: "connecting"})
+	runtime.SetTelegram(web.WorkerState{Detail: lang.Msg("tg.connecting")})
 
 	workers.Add(1)
 	go func() {
@@ -205,10 +206,10 @@ func startTelegram(ctx context.Context, workers *sync.WaitGroup, log *slog.Logge
 
 		if err := worker.Run(ctx); err != nil {
 			log.Error("telegram worker stopped", "error", err)
-			runtime.SetTelegram(web.WorkerState{Detail: "stopped", Err: err.Error()})
+			runtime.SetTelegram(web.WorkerState{Detail: lang.Msg("tg.stopped"), Err: err.Error()})
 			return
 		}
-		runtime.SetTelegram(web.WorkerState{Detail: "stopped"})
+		runtime.SetTelegram(web.WorkerState{Detail: lang.Msg("tg.stopped")})
 	}()
 
 	return worker
@@ -245,6 +246,7 @@ func startHomeAssistant(ctx context.Context, workers *sync.WaitGroup, log *slog.
 // after the session, so the callback is filled in once it exists.
 type notifier struct {
 	log *slog.Logger
+	t   *lang.Catalog
 
 	mu    sync.Mutex
 	send  func(string)
@@ -272,7 +274,11 @@ func (n *notifier) setNudge(nudge func()) {
 // onStatus reports the changes worth waking the user for. A session that just
 // went offline is not one of them: it reconnects on its own.
 func (n *notifier) onStatus(status whatsapp.Status) {
-	n.log.Info("whatsapp session", "state", status.State, "detail", status.Detail, "error", status.Err)
+	// The log is English whatever the locale is, so it stays diagnosable.
+	n.log.Info("whatsapp session",
+		"state", status.State,
+		"detail", lang.For(lang.Default).Render(status.Detail),
+		"error", status.Err)
 
 	n.mu.Lock()
 	previous, send, nudge := n.last, n.send, n.nudge
@@ -289,15 +295,28 @@ func (n *notifier) onStatus(status whatsapp.Status) {
 	switch status.State {
 	case whatsapp.StateNeedsLink:
 		if previous == whatsapp.StateLinked || previous == whatsapp.StateOffline {
-			send("WhatsApp is no longer linked: " + status.Detail +
-				"\n\nOpen the RentReport panel and scan the QR code. Receipts cannot be forwarded until then.")
+			send(n.t.T("notify.unlinked", n.t.Render(status.Detail)))
 		}
 	case whatsapp.StateFailed:
-		send("The WhatsApp session needs attention: " + status.Detail + "\n" + status.Err)
+		send(n.t.T("notify.attention", n.t.Render(status.Detail), n.errorText(status)))
 	case whatsapp.StateLinked:
 		if previous == whatsapp.StateNeedsLink {
-			send("WhatsApp is linked again. Receipts can be forwarded.")
+			send(n.t.T("notify.relinked"))
 		}
+	}
+}
+
+// errorText joins the explanation of a failure with whatever WhatsApp itself
+// said, which is not ours to translate.
+func (n *notifier) errorText(status whatsapp.Status) string {
+	hint := n.t.Render(status.ErrHint)
+	switch {
+	case hint == "":
+		return status.Err
+	case status.Err == "":
+		return hint
+	default:
+		return hint + "\n" + status.Err
 	}
 }
 
@@ -320,6 +339,7 @@ func logStartup(log *slog.Logger, cfg *config.Config) {
 
 	log.Info("starting rentreport",
 		"version", version,
+		"language", cfg.Locale,
 		"timezone", cfg.Timezone,
 		"local_time", now.Format(time.RFC3339),
 		"rollover_day", cfg.RolloverDay,
@@ -327,12 +347,21 @@ func logStartup(log *slog.Logger, cfg *config.Config) {
 		"drive_folder", cfg.DriveFolderName,
 	)
 
+	if unknown := cfg.UnknownLocale(); unknown != "" {
+		log.Warn("the configured language is not one this add-on speaks, falling back",
+			"requested", unknown, "using", cfg.Locale, "available", lang.Locales())
+	}
+
+	// The log stays English whatever the locale is: it is what gets pasted
+	// into an issue.
+	english := lang.For(lang.Default)
 	for _, check := range cfg.Checks() {
+		name, detail := english.Render(check.Name), english.Render(check.Detail)
 		if check.OK {
-			log.Debug("setup check passed", "check", check.Name, "detail", check.Detail)
+			log.Debug("setup check passed", "check", name, "detail", detail)
 			continue
 		}
-		log.Warn("setup incomplete", "check", check.Name, "detail", check.Detail)
+		log.Warn("setup incomplete", "check", name, "detail", detail)
 	}
 
 	if cfg.Ready() {

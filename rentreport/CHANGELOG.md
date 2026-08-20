@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.6.0
+
+The add-on speaks Spanish. Everything a person reads — the Telegram bot, the
+Ingress panel, the entity names and the add-on options themselves — follows the
+`locale` option, which until now only decided the names of the months.
+
+- Spanish command names: `/estado`, `/ultimo`, `/periodo`, `/cancelar`,
+  `/reenviar`, `/vincular`, `/ayuda`. The command menu shows the configured
+  language, but **both languages are always accepted**, so changing the option
+  does not break what you are used to typing.
+- The panel, the setup checklist, the confirmation prompt, the buttons and the
+  error messages are translated. Entity *names* are too; the entity IDs and the
+  state values stay English, because automations key off them.
+- The Configuration tab of the add-on shows each option named and explained in
+  the language of the Home Assistant user.
+- An unknown `locale` falls back to English and says so in the log rather than
+  leaving the panel blank.
+- The log stays English whatever the option says: it is what gets pasted into
+  an issue.
+- Fixed: a Home Assistant restart arriving while the add-on was shutting down
+  could leave the entities marked available with nothing behind them.
+
 ## 0.5.0
 
 The add-on now reports itself to Home Assistant. Six entities appear on their

@@ -125,8 +125,26 @@ working; that is a WhatsApp rule, not an add-on limitation.
 | `mqtt_password` | Broker password, only needed with `mqtt_host`. |
 | `rollover_day` | From this day of the month on, a receipt counts for the *next* month. Default `28`. |
 | `timezone` | Time zone used to decide the period, e.g. `America/Argentina/Buenos_Aires`. |
-| `locale` | Language of month names in templates: `en` or `es`. |
+| `locale` | Language of everything you read: `en` or `es`. See below. |
 | `log_level` | `trace`, `debug`, `info`, `warning` or `error`. |
+
+### Language
+
+`locale` chooses the language of the Telegram bot, the RentReport panel, the
+setup checklist, the names of the Home Assistant entities and the month names
+in templates. Nothing else has to be configured.
+
+Three things deliberately stay English whatever it says:
+
+- **The add-on log.** It is what gets pasted into a bug report.
+- **Entity IDs and state values** — `sensor.rentreport_status` is always
+  `ready` or `delivery failed`. Automations and dashboard cards key off them,
+  so translating them would break your setup the day you changed the option.
+- **Errors coming from Google, WhatsApp or Telegram.** The sentence around
+  them is translated; the message they sent is passed through as it arrived.
+
+The **Configuration** tab names and explains each option in the language of the
+Home Assistant user, which is separate from this option.
 
 ### Template placeholders
 
@@ -169,15 +187,20 @@ actionable for 24 hours and survive add-on restarts.
 
 ### Commands
 
-| Command | Effect |
-| --- | --- |
-| `/status` | Setup checklist, pipeline state and the current period. |
-| `/last` | The most recent archived receipt with its Drive link. |
-| `/period YYYY-MM` | Set the period of the receipt waiting for confirmation. |
-| `/cancel` | Discard the receipt waiting for confirmation. |
-| `/resend [YYYY-MM]` | Send an archived receipt again, read back from Drive. Without an argument, the most recent one. |
-| `/link` | Link or re-link the WhatsApp session. |
-| `/help` | What the bot does. |
+| English | Spanish | Effect |
+| --- | --- | --- |
+| `/status` | `/estado` | Setup checklist, pipeline state and the current period. |
+| `/last` | `/ultimo` | The most recent archived receipt with its Drive link. |
+| `/period YYYY-MM` | `/periodo YYYY-MM` | Set the period of the receipt waiting for confirmation. |
+| `/cancel` | `/cancelar` | Discard the receipt waiting for confirmation. |
+| `/resend [YYYY-MM]` | `/reenviar [YYYY-MM]` | Send an archived receipt again, read back from Drive. Without an argument, the most recent one. |
+| `/link` | `/vincular` | Link or re-link the WhatsApp session. |
+| `/help` | `/ayuda` | What the bot does. |
+
+**Both columns always work**, whatever `locale` says. Only the menu Telegram
+offers follows the option, so changing it does not break what you are used to
+typing. The Spanish names carry no accents because Telegram does not allow
+them in a command.
 
 ### How a receipt is sent
 
@@ -201,6 +224,11 @@ You need an MQTT broker. The **Mosquitto broker** add-on is the usual one: insta
 it, start it, and RentReport picks up the credentials from the Supervisor by
 itself. Point `mqtt_host` at your own broker if you already run one, or set
 `mqtt_enabled` to false to publish nothing.
+
+The entity IDs below never change. Their displayed names follow `locale`, and
+so do the attributes meant to be read by a person — `label`, `detail`,
+`reason`. The **states do not**: they are identifiers, and an automation or a
+dashboard card that keys off `ready` keeps working when you switch language.
 
 | Entity | State | Useful attributes |
 | --- | --- | --- |
@@ -285,6 +313,7 @@ automation:
 
 ## Status
 
-Milestone 5, the last one. The whole pipeline works — a receipt confirmed on
-Telegram is archived in Google Drive and forwarded over WhatsApp from your own
-number — and the add-on reports itself to Home Assistant as MQTT entities.
+Feature complete. A receipt confirmed on Telegram is archived in Google Drive
+and forwarded over WhatsApp from your own number, the add-on reports itself to
+Home Assistant as MQTT entities, and everything you read is available in
+English and Spanish.

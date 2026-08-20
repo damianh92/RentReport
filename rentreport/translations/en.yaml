@@ -1,0 +1,52 @@
+configuration:
+  telegram_token:
+    name: Telegram bot token
+    description: Token from @BotFather. Disable privacy mode so the bot sees photos posted in the group.
+  telegram_chat_id:
+    name: Telegram chat ID
+    description: ID of the private group the bot listens to. Any other chat is ignored. Post a message in the group and read the ID off the add-on log.
+  google_client_id:
+    name: Google client ID
+    description: OAuth client ID of type Desktop app, with the drive.file scope.
+  google_client_secret:
+    name: Google client secret
+    description: Client secret of the same OAuth client.
+  drive_folder_name:
+    name: Drive folder
+    description: Folder receipts are archived in. May be a nested path such as Documents/Rent. The year is added inside it.
+  filename_template:
+    name: File name
+    description: 'Name of the archived file, without extension. Placeholders: {YYYY} {YY} {MM} {M} {MONTH} {MON}.'
+  whatsapp_recipient:
+    name: WhatsApp recipient
+    description: Landlord's number in international format, for example +5491122334455.
+  whatsapp_caption:
+    name: WhatsApp caption
+    description: Caption sent with the receipt. Same placeholders as the file name.
+  mqtt_enabled:
+    name: Publish Home Assistant entities
+    description: Publish the add-on state over MQTT discovery. Needs a broker, usually the Mosquitto broker add-on.
+  mqtt_host:
+    name: MQTT host
+    description: Leave empty to use the broker Home Assistant hands out.
+  mqtt_port:
+    name: MQTT port
+    description: Leave at 0 for 1883, or 8883 with TLS.
+  mqtt_username:
+    name: MQTT user
+    description: Only needed with an external broker.
+  mqtt_password:
+    name: MQTT password
+    description: Only needed with an external broker.
+  rollover_day:
+    name: Rollover day
+    description: From this day of the month on, a receipt counts for the next month.
+  timezone:
+    name: Time zone
+    description: Time zone used to decide the rent period, for example America/Argentina/Buenos_Aires.
+  locale:
+    name: Language
+    description: Language of the bot, the panel and the entity names. Month names in templates follow it too.
+  log_level:
+    name: Log level
+    description: How much the add-on writes to its log.

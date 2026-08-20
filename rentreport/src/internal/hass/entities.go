@@ -3,6 +3,8 @@ package hass
 import (
 	"encoding/json"
 	"fmt"
+
+	"rentreport/internal/lang"
 )
 
 const (
@@ -35,8 +37,11 @@ type entity struct {
 	component string
 	key       string
 	objectID  string
-	name      string
-	extra     map[string]any
+	// nameKey names the message holding the displayed name. The entity ID is
+	// built from objectID instead, so it stays the same in every language and
+	// an automation survives a change of the locale option.
+	nameKey string
+	extra   map[string]any
 }
 
 // entities is the full set the add-on publishes.
@@ -45,38 +50,37 @@ var entities = []entity{
 		component: "sensor",
 		key:       "status",
 		objectID:  "rentreport_status",
-		name:      "Status",
+		nameKey:   "entity.status",
 		extra:     map[string]any{"icon": "mdi:receipt-text-check"},
 	},
 	{
 		component: "sensor",
 		key:       "period",
 		objectID:  "rentreport_current_period",
-		name:      "Current period",
+		nameKey:   "entity.period",
 		extra:     map[string]any{"icon": "mdi:calendar-month"},
 	},
 	{
 		component: "sensor",
 		key:       "last_delivery",
 		objectID:  "rentreport_last_delivery",
-		name:      "Last delivery",
+		nameKey:   "entity.last_delivery",
 		extra:     map[string]any{"device_class": "timestamp"},
 	},
 	{
 		component: "sensor",
 		key:       "receipts",
 		objectID:  "rentreport_receipts",
-		name:      "Receipts",
+		nameKey:   "entity.receipts",
 		extra: map[string]any{
-			"icon":                "mdi:file-document-multiple",
-			"unit_of_measurement": "receipts",
+			"icon": "mdi:file-document-multiple",
 		},
 	},
 	{
 		component: "binary_sensor",
 		key:       "whatsapp",
 		objectID:  "rentreport_whatsapp",
-		name:      "WhatsApp",
+		nameKey:   "entity.whatsapp",
 		extra: map[string]any{
 			"device_class": "connectivity",
 			"payload_on":   "ON",
@@ -87,7 +91,7 @@ var entities = []entity{
 		component: "binary_sensor",
 		key:       "drive",
 		objectID:  "rentreport_google_drive",
-		name:      "Google Drive",
+		nameKey:   "entity.drive",
 		extra: map[string]any{
 			"device_class": "connectivity",
 			"payload_on":   "ON",
@@ -102,9 +106,9 @@ func (e entity) discoveryTopic() string {
 }
 
 // config renders the discovery payload.
-func (e entity) config(version string) map[string]any {
+func (e entity) config(t *lang.Catalog, version string) map[string]any {
 	config := map[string]any{
-		"name":      e.name,
+		"name":      t.T(e.nameKey),
 		"unique_id": e.objectID,
 		// object_id is what the entity ID is built from, so the entities are
 		// named the same on every installation.
@@ -116,7 +120,7 @@ func (e entity) config(version string) map[string]any {
 		"availability_topic":       availabilityTopic,
 		"payload_available":        payloadOnline,
 		"payload_not_available":    payloadOffline,
-		"device":                   deviceInfo(version),
+		"device":                   deviceInfo(t, version),
 		"origin": map[string]any{
 			"name":       "RentReport",
 			"sw_version": version,
@@ -125,25 +129,28 @@ func (e entity) config(version string) map[string]any {
 	for name, value := range e.extra {
 		config[name] = value
 	}
+	if e.key == "receipts" {
+		config["unit_of_measurement"] = t.T("entity.unit")
+	}
 	return config
 }
 
 // deviceInfo groups every entity under one device in Home Assistant.
-func deviceInfo(version string) map[string]any {
+func deviceInfo(t *lang.Catalog, version string) map[string]any {
 	return map[string]any{
 		"identifiers":  []string{nodeID},
 		"name":         "RentReport",
 		"manufacturer": "RentReport",
-		"model":        "Rent receipt pipeline",
+		"model":        t.T("entity.model"),
 		"sw_version":   version,
 	}
 }
 
 // discoveryMessages renders every entity definition.
-func discoveryMessages(version string) ([]discovery, error) {
+func discoveryMessages(t *lang.Catalog, version string) ([]discovery, error) {
 	messages := make([]discovery, 0, len(entities))
 	for _, e := range entities {
-		payload, err := json.Marshal(e.config(version))
+		payload, err := json.Marshal(e.config(t, version))
 		if err != nil {
 			return nil, fmt.Errorf("encoding the %s discovery payload: %w", e.objectID, err)
 		}

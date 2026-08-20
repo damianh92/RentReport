@@ -1,10 +1,10 @@
 {{define "status.html"}}<!DOCTYPE html>
-<html lang="en">
+<html lang="{{t "panel.lang"}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {{if .WhatsApp.Refresh}}<meta http-equiv="refresh" content="20; url={{.BasePath}}/">{{end}}
-<title>RentReport</title>
+<title>{{t "panel.title"}}</title>
 <style>
   :root {
     --bg: #f6f7f9;
@@ -108,27 +108,27 @@
 <body>
 <main>
   <header>
-    <h1>RentReport</h1>
-    <span class="version">v{{.Version}} &middot; up {{.Uptime}}</span>
+    <h1>{{t "panel.title"}}</h1>
+    <span class="version">v{{.Version}} &middot; {{t "panel.uptime" .Uptime}}</span>
   </header>
-  <p class="lede">Receive rent receipts on Telegram, archive them in Google Drive and forward them over WhatsApp.</p>
+  <p class="lede">{{t "panel.lede"}}</p>
 
   {{if .Notice}}
   <section class="banner {{if .NoticeErr}}bad{{else}}ready{{end}}">
-    <p>{{.Notice}}{{if .NoticeURL}} <a href="{{.NoticeURL}}" target="_blank" rel="noopener">Open the folder in Drive</a>{{end}}</p>
+    <p>{{.Notice}}{{if .NoticeURL}} <a href="{{.NoticeURL}}" target="_blank" rel="noopener">{{t "panel.notice.open_drive"}}</a>{{end}}</p>
   </section>
   {{end}}
 
   <section class="banner{{if .Ready}} ready{{end}}">
     {{if .Ready}}
-      <p><strong>Configuration complete.</strong> A receipt you confirm on Telegram is archived in Google Drive and forwarded over WhatsApp.</p>
+      <p>{{th "panel.ready"}}</p>
     {{else}}
-      <p><strong>Setup incomplete.</strong> Fill in the missing options on the add-on Configuration tab, then restart the add-on.</p>
+      <p>{{th "panel.not_ready"}}</p>
     {{end}}
   </section>
 
   <section>
-    <h2>Setup</h2>
+    <h2>{{t "panel.section.setup"}}</h2>
     <ul class="checks">
       {{range .Checks}}
       <li>
@@ -143,50 +143,50 @@
   </section>
 
   <section>
-    <h2>Telegram</h2>
+    <h2>{{t "panel.section.telegram"}}</h2>
     <div class="worker">
       <span class="mark {{if .Telegram.Enabled}}ok{{else}}pending{{end}}">{{if .Telegram.Enabled}}&check;{{else}}&#9679;{{end}}</span>
       <span>
         {{.Telegram.Detail}}<br>
-        <span class="worker-detail">{{.PendingCount}} confirmation(s) awaiting a reply</span>
+        <span class="worker-detail">{{t "panel.telegram.pending" .PendingCount}}</span>
       </span>
     </div>
     {{if .Telegram.Err}}<p class="error">{{.Telegram.Err}}</p>{{end}}
   </section>
 
   <section>
-    <h2>Google Drive</h2>
+    <h2>{{t "panel.section.google"}}</h2>
     {{if not .Google.Configured}}
       <div class="worker">
         <span class="mark pending">&#9679;</span>
         <span>
-          Not configured<br>
-          <span class="worker-detail">Create a <strong>Desktop app</strong> OAuth client with the <code>drive.file</code> scope, then put its ID and secret in <code>google_client_id</code> and <code>google_client_secret</code> on the Configuration tab and restart the add-on. The Documentation tab has the walkthrough.</span>
+          {{t "panel.google.not_configured"}}<br>
+          <span class="worker-detail">{{th "panel.google.setup_hint"}}</span>
         </span>
       </div>
     {{else if .Google.Authorized}}
       <div class="worker">
         <span class="mark ok">&check;</span>
         <span>
-          Connected{{if .Google.LinkedAt}} since {{.Google.LinkedAt}}{{end}}<br>
-          <span class="worker-detail">Receipts are stored in <code>{{.DrivePath}}</code></span>
+          {{if .Google.LinkedAt}}{{t "panel.google.connected_since" .Google.LinkedAt}}{{else}}{{t "panel.google.connected"}}{{end}}<br>
+          <span class="worker-detail">{{th "panel.google.stored_in" .DrivePath}}</span>
         </span>
       </div>
       {{if .Google.Error}}<p class="error">{{.Google.Error}}</p>{{end}}
       <div class="actions">
-        <form method="post" action="{{.BasePath}}/google/check"><button type="submit">Test connection</button></form>
-        <form method="post" action="{{.BasePath}}/google/forget"><button type="submit" class="secondary">Forget authorization</button></form>
+        <form method="post" action="{{.BasePath}}/google/check"><button type="submit">{{t "panel.google.test"}}</button></form>
+        <form method="post" action="{{.BasePath}}/google/forget"><button type="submit" class="secondary">{{t "panel.google.forget"}}</button></form>
       </div>
       <details>
-        <summary>Connect a different Google account</summary>
+        <summary>{{t "panel.google.another"}}</summary>
         {{template "google-connect" .}}
       </details>
     {{else}}
       <div class="worker">
         <span class="mark pending">&#9679;</span>
         <span>
-          Not authorized yet<br>
-          <span class="worker-detail">The add-on only ever sees the files it creates itself.</span>
+          {{t "panel.google.not_authorized"}}<br>
+          <span class="worker-detail">{{t "panel.google.own_files_only"}}</span>
         </span>
       </div>
       {{if .Google.Error}}<p class="error">{{.Google.Error}}</p>{{end}}
@@ -195,16 +195,16 @@
   </section>
 
   <section>
-    <h2>WhatsApp</h2>
+    <h2>{{t "panel.section.whatsapp"}}</h2>
     {{if not .WhatsApp.Enabled}}
-      <p class="empty">The WhatsApp session is not running.</p>
+      <p class="empty">{{t "panel.whatsapp.not_running"}}</p>
     {{else}}
       <div class="worker">
         <span class="mark {{if .WhatsApp.Available}}ok{{else}}pending{{end}}">{{if .WhatsApp.Available}}&check;{{else}}&#9679;{{end}}</span>
         <span>
           {{.WhatsApp.Detail}}{{if .WhatsApp.Phone}} &middot; +{{.WhatsApp.Phone}}{{end}}<br>
           <span class="worker-detail">
-            {{if .WhatsApp.Linked}}Receipts are sent from your own number, like WhatsApp Web.{{else}}Link your phone to forward receipts.{{end}}
+            {{if .WhatsApp.Linked}}{{t "panel.whatsapp.linked_hint"}}{{else}}{{t "panel.whatsapp.link_hint"}}{{end}}
           </span>
         </span>
       </div>
@@ -212,28 +212,27 @@
 
       {{if .WhatsApp.QR}}
       <div class="qr">
-        <img src="{{.WhatsApp.QR}}" alt="WhatsApp pairing code" width="320" height="320">
-        <p>On your phone: WhatsApp &rarr; Settings &rarr; Linked devices &rarr; Link a device.<br>
-           The code rotates every few seconds; this page reloads on its own.</p>
+        <img src="{{.WhatsApp.QR}}" alt="{{t "panel.whatsapp.qr_alt"}}" width="320" height="320">
+        <p>{{th "panel.whatsapp.qr_hint"}}</p>
       </div>
       {{end}}
 
       <div class="actions">
         {{if .WhatsApp.Linked}}
-        <form method="post" action="{{.BasePath}}/whatsapp/unlink"><button type="submit" class="secondary">Unlink this device</button></form>
+        <form method="post" action="{{.BasePath}}/whatsapp/unlink"><button type="submit" class="secondary">{{t "panel.whatsapp.unlink"}}</button></form>
         {{else}}
-        <form method="post" action="{{.BasePath}}/whatsapp/link"><button type="submit">Show a pairing code</button></form>
+        <form method="post" action="{{.BasePath}}/whatsapp/link"><button type="submit">{{t "panel.whatsapp.show_code"}}</button></form>
         {{end}}
       </div>
     {{end}}
   </section>
 
   <section>
-    <h2>Home Assistant</h2>
+    <h2>{{t "panel.section.hass"}}</h2>
     {{if not .HomeAssistant.Wired}}
-      <p class="empty">The Home Assistant entities are not running.</p>
+      <p class="empty">{{t "panel.hass.not_running"}}</p>
     {{else if not .HomeAssistant.Enabled}}
-      <p class="empty">Entities are switched off. Set <code>mqtt_enabled</code> to true on the Configuration tab to publish them.</p>
+      <p class="empty">{{th "panel.hass.disabled"}}</p>
     {{else}}
       <div class="worker">
         <span class="mark {{if .HomeAssistant.Connected}}ok{{else}}pending{{end}}">{{if .HomeAssistant.Connected}}&check;{{else}}&#9679;{{end}}</span>
@@ -241,9 +240,9 @@
           {{.HomeAssistant.Detail}}{{if .HomeAssistant.Broker}} &middot; {{.HomeAssistant.Broker}}{{end}}<br>
           <span class="worker-detail">
             {{if .HomeAssistant.Connected}}
-              {{.HomeAssistant.Entities}} entities published over MQTT discovery{{if .HomeAssistant.LastPublish}}, last update {{.HomeAssistant.LastPublish}}{{end}}.
+              {{if .HomeAssistant.LastPublish}}{{t "panel.hass.published_at" .HomeAssistant.Entities .HomeAssistant.LastPublish}}{{else}}{{t "panel.hass.published" .HomeAssistant.Entities}}{{end}}
             {{else}}
-              Receipts are unaffected: only the entities are waiting.
+              {{t "panel.hass.waiting"}}
             {{end}}
           </span>
         </span>
@@ -253,25 +252,25 @@
   </section>
 
   <section>
-    <h2>Current period</h2>
+    <h2>{{t "panel.section.period"}}</h2>
     <dl>
-      <dt>Local time</dt><dd>{{.LocalTime}} <span class="check-detail">({{.Timezone}})</span></dd>
-      <dt>Period</dt><dd>{{.PeriodLabel}} <span class="check-detail">({{.Period}})</span></dd>
-      <dt>Rollover day</dt><dd>{{.RolloverDay}} <span class="check-detail">&mdash; from this day on, a receipt counts for the next month</span></dd>
-      <dt>Drive folder</dt><dd><code>{{.DrivePath}}</code></dd>
-      <dt>File name</dt><dd><code>{{.FilenamePreview}}</code></dd>
-      <dt>WhatsApp caption</dt><dd>{{.CaptionPreview}}</dd>
-      <dt>Recipient</dt><dd>{{if .Recipient}}{{.Recipient}}{{else}}<span class="check-detail">not set</span>{{end}}</dd>
+      <dt>{{t "panel.period.local_time"}}</dt><dd>{{.LocalTime}} <span class="check-detail">({{.Timezone}})</span></dd>
+      <dt>{{t "panel.period.period"}}</dt><dd>{{.PeriodLabel}} <span class="check-detail">({{.Period}})</span></dd>
+      <dt>{{t "panel.period.rollover"}}</dt><dd>{{.RolloverDay}} <span class="check-detail">{{th "panel.period.rollover_hint"}}</span></dd>
+      <dt>{{t "panel.period.folder"}}</dt><dd><code>{{.DrivePath}}</code></dd>
+      <dt>{{t "panel.period.filename"}}</dt><dd><code>{{.FilenamePreview}}</code></dd>
+      <dt>{{t "panel.period.caption"}}</dt><dd>{{.CaptionPreview}}</dd>
+      <dt>{{t "panel.period.recipient"}}</dt><dd>{{if .Recipient}}{{.Recipient}}{{else}}<span class="check-detail">{{t "panel.period.not_set"}}</span>{{end}}</dd>
     </dl>
   </section>
 
   <section>
-    <h2>Archived receipts</h2>
+    <h2>{{t "panel.section.receipts"}}</h2>
     {{if .Receipts}}
     <div class="table-scroll">
       <table>
         <thead>
-          <tr><th>Period</th><th>File</th><th>Archived</th><th>Delivered</th><th>Status</th></tr>
+          <tr><th>{{t "panel.table.period"}}</th><th>{{t "panel.table.file"}}</th><th>{{t "panel.table.archived"}}</th><th>{{t "panel.table.delivered"}}</th><th>{{t "panel.table.status"}}</th></tr>
         </thead>
         <tbody>
           {{range .Receipts}}
@@ -287,11 +286,11 @@
       </table>
     </div>
     {{else}}
-    <p class="empty">Nothing archived yet. Send a receipt to the Telegram group to get started.</p>
+    <p class="empty">{{t "panel.receipts.empty"}}</p>
     {{end}}
   </section>
 
-  <footer>The Documentation tab has the entity list and a ready-made dashboard card.</footer>
+  <footer>{{t "panel.footer"}}</footer>
 </main>
 </body>
 </html>{{end}}
@@ -299,15 +298,15 @@
 {{define "google-connect"}}
   {{if .Google.AuthURL}}
   <ol class="steps">
-    <li><a class="authorize" href="{{.Google.AuthURL}}" target="_blank" rel="noopener">Open the Google consent screen</a> and pick the account that owns the Drive.</li>
-    <li>Approve the access. The browser then fails to open an address on <code>127.0.0.1</code> &mdash; that is expected, nothing is listening there.</li>
-    <li>Copy the whole address out of the browser bar and paste it below.</li>
+    <li>{{th "panel.google.step_consent" .Google.AuthURL}}</li>
+    <li>{{th "panel.google.step_approve"}}</li>
+    <li>{{t "panel.google.step_paste"}}</li>
   </ol>
   <form class="paste" method="post" action="{{.BasePath}}/google/connect">
     <input type="text" name="code" placeholder="http://127.0.0.1:33517/?code=4/0A…" autocomplete="off" spellcheck="false" required>
-    <button type="submit">Connect</button>
+    <button type="submit">{{t "panel.google.connect"}}</button>
   </form>
   {{else}}
-  <p class="empty">The authorization link could not be built. Check the OAuth client settings.</p>
+  <p class="empty">{{t "panel.google.no_link"}}</p>
   {{end}}
 {{end}}

@@ -18,6 +18,8 @@ import (
 
 	"rentreport/internal/bot"
 	"rentreport/internal/google"
+
+	"rentreport/internal/lang"
 )
 
 // ---------------------------------------------------------------------------
@@ -629,16 +631,17 @@ func TestAnUnauthorizedServiceExplainsItself(t *testing.T) {
 	if unconfigured.Available() {
 		t.Error("a service without credentials reports itself available")
 	}
-	if !strings.Contains(unconfigured.Reason(), "google_client_id") {
-		t.Errorf("reason = %q, want it to name the missing options", unconfigured.Reason())
+	english := lang.For(lang.Default)
+	if got := english.Render(unconfigured.Reason()); !strings.Contains(got, "google_client_id") {
+		t.Errorf("reason = %q, want it to name the missing options", got)
 	}
 
 	unauthorized := New(Options{Tokens: fakeTokens{configured: true}, APIBase: fake.server.URL})
 	if unauthorized.Available() {
 		t.Error("an unauthorized service reports itself available")
 	}
-	if !strings.Contains(unauthorized.Reason(), "panel") {
-		t.Errorf("reason = %q, want it to point at the panel", unauthorized.Reason())
+	if got := english.Render(unauthorized.Reason()); !strings.Contains(got, "panel") {
+		t.Errorf("reason = %q, want it to point at the panel", got)
 	}
 	if _, err := unauthorized.Archive(context.Background(), "2026-09", receipt()); err == nil {
 		t.Error("an unauthorized service archived a receipt")

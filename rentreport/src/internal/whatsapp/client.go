@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 
+	"rentreport/internal/lang"
+
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store"
@@ -50,15 +52,32 @@ const (
 
 // Status is a snapshot of the session, rendered on the panel.
 type Status struct {
-	State  State
-	Detail string
-	Err    string
+	State State
+	// Detail is a short status line, deferred so the panel and Telegram can
+	// render it in the configured language.
+	Detail lang.Ref
+	// ErrHint explains a failure in words the user can act on. Err carries
+	// whatever WhatsApp itself said, which is not ours to translate.
+	ErrHint lang.Ref
+	Err     string
 	// QR is the pairing payload to render as a QR code, empty unless the
 	// session is waiting to be linked.
 	QR          string
 	QRExpiresAt time.Time
 	// Phone is the linked number, empty until a phone is linked.
 	Phone string
+}
+
+// sameAs compares two snapshots. Status carries deferred messages, which hold
+// a slice and so cannot be compared with ==.
+func (s Status) sameAs(other Status) bool {
+	return s.State == other.State &&
+		s.Detail.Equal(other.Detail) &&
+		s.ErrHint.Equal(other.ErrHint) &&
+		s.Err == other.Err &&
+		s.QR == other.QR &&
+		s.QRExpiresAt.Equal(other.QRExpiresAt) &&
+		s.Phone == other.Phone
 }
 
 // Linked reports whether a phone is linked, whatever the socket is doing.
@@ -112,7 +131,7 @@ func New(opts Options) *Client {
 		deviceName: name,
 		log:        log,
 		onStatus:   opts.OnStatus,
-		status:     Status{State: StateStarting, Detail: "not started"},
+		status:     Status{State: StateStarting, Detail: lang.Msg("wa.not_started")},
 		recipients: map[string]types.JID{},
 	}
 }
@@ -121,7 +140,7 @@ func New(opts Options) *Client {
 func (c *Client) Run(ctx context.Context) error {
 	c.publish(func(s *Status) {
 		s.State = StateStarting
-		s.Detail = "opening the session store"
+		s.Detail = lang.Msg("wa.opening_store")
 	})
 
 	container, err := sqlstore.New(ctx, "sqlite", dsn(c.path), c.waLogger("db"))
@@ -150,14 +169,14 @@ func (c *Client) Run(ctx context.Context) error {
 			c.log.Error("starting the whatsapp pairing failed", "error", err)
 			c.publish(func(s *Status) {
 				s.State = StateFailed
-				s.Detail = "could not start the linking"
+				s.Detail = lang.Msg("wa.link_failed")
 				s.Err = err.Error()
 			})
 		}
 	} else {
 		c.publish(func(s *Status) {
 			s.State = StateOffline
-			s.Detail = "connecting"
+			s.Detail = lang.Msg("wa.connecting")
 			s.Phone = client.Store.ID.User
 		})
 		if err := client.Connect(); err != nil {
@@ -165,7 +184,7 @@ func (c *Client) Run(ctx context.Context) error {
 			c.log.Warn("connecting to whatsapp failed", "error", err)
 			c.publish(func(s *Status) {
 				s.State = StateOffline
-				s.Detail = "reconnecting"
+				s.Detail = lang.Msg("wa.reconnecting")
 				s.Err = err.Error()
 			})
 		}
@@ -185,18 +204,18 @@ func (c *Client) Available() bool {
 }
 
 // Reason explains an unavailable session in words the user can act on.
-func (c *Client) Reason() string {
+func (c *Client) Reason() lang.Ref {
 	status := c.Status()
 
 	switch {
 	case c.current() == nil:
-		return "The WhatsApp session is still starting."
+		return lang.Msg("stage.whatsapp.starting")
 	case !status.Linked():
-		return "WhatsApp is not linked yet. Open the RentReport panel and scan the QR code with WhatsApp on your phone."
+		return lang.Msg("stage.whatsapp.not_linked")
 	case !c.Available():
-		return "The WhatsApp session is offline; it reconnects on its own. Try again in a moment."
+		return lang.Msg("stage.whatsapp.offline")
 	default:
-		return ""
+		return lang.Ref{}
 	}
 }
 
@@ -237,7 +256,7 @@ func (c *Client) Unlink(ctx context.Context) error {
 	c.forgetRecipients()
 	c.publish(func(s *Status) {
 		s.State = StateNeedsLink
-		s.Detail = "unlinked"
+		s.Detail = lang.Msg("wa.unlinked")
 		s.Phone = ""
 		s.QR = ""
 		s.Err = ""
@@ -255,7 +274,9 @@ func (c *Client) Unlink(ctx context.Context) error {
 func (c *Client) Send(ctx context.Context, recipient, caption string, attachment bot.Attachment) error {
 	client := c.current()
 	if client == nil || !client.IsLoggedIn() {
-		return errors.New(c.Reason())
+		// The reason is shown to the user, so it travels as a message rather
+		// than as a sentence baked in English.
+		return &lang.Error{Ref: c.Reason()}
 	}
 
 	jid, err := c.resolve(ctx, client, recipient)
@@ -315,7 +336,7 @@ func (c *Client) consumeCodes(codes <-chan whatsmeow.QRChannelItem) {
 		case "code":
 			c.publish(func(s *Status) {
 				s.State = StateNeedsLink
-				s.Detail = "scan the QR code with WhatsApp on your phone"
+				s.Detail = lang.Msg("wa.scan_qr")
 				s.QR = item.Code
 				s.QRExpiresAt = time.Now().Add(item.Timeout)
 				s.Err = ""
@@ -324,7 +345,7 @@ func (c *Client) consumeCodes(codes <-chan whatsmeow.QRChannelItem) {
 		case "success":
 			c.publish(func(s *Status) {
 				s.State = StateLinked
-				s.Detail = "linked"
+				s.Detail = lang.Msg("wa.linked")
 				s.QR = ""
 				s.QRExpiresAt = time.Time{}
 				s.Err = ""
@@ -334,7 +355,7 @@ func (c *Client) consumeCodes(codes <-chan whatsmeow.QRChannelItem) {
 		case "timeout":
 			c.publish(func(s *Status) {
 				s.State = StateNeedsLink
-				s.Detail = "the QR code expired, start the linking again"
+				s.Detail = lang.Msg("wa.qr_expired")
 				s.QR = ""
 				s.QRExpiresAt = time.Time{}
 			})
@@ -347,7 +368,7 @@ func (c *Client) consumeCodes(codes <-chan whatsmeow.QRChannelItem) {
 			c.log.Warn("whatsapp pairing failed", "event", item.Event, "detail", detail)
 			c.publish(func(s *Status) {
 				s.State = StateNeedsLink
-				s.Detail = "the linking did not go through, try again"
+				s.Detail = lang.Msg("wa.link_not_completed")
 				s.QR = ""
 				s.QRExpiresAt = time.Time{}
 				s.Err = detail
@@ -367,7 +388,7 @@ func (c *Client) handleEvent(raw any) {
 		}
 		c.publish(func(s *Status) {
 			s.State = StateLinked
-			s.Detail = "connected"
+			s.Detail = lang.Msg("wa.connected")
 			s.Phone = phone
 			s.QR = ""
 			s.Err = ""
@@ -379,17 +400,17 @@ func (c *Client) handleEvent(raw any) {
 				return
 			}
 			s.State = StateOffline
-			s.Detail = "offline, reconnecting"
+			s.Detail = lang.Msg("wa.offline")
 		})
 
 	case *events.LoggedOut:
 		c.forgetRecipients()
 		c.publish(func(s *Status) {
 			s.State = StateNeedsLink
-			s.Detail = "the phone unlinked this device"
+			s.Detail = lang.Msg("wa.phone_unlinked")
 			s.Phone = ""
 			s.QR = ""
-			s.Err = "WhatsApp closed the session: " + event.Reason.String()
+			s.ErrHint = lang.Msg("wa.err.logged_out", event.Reason.String())
 		})
 		c.log.Warn("whatsapp logged the add-on out", "reason", event.Reason.String())
 
@@ -401,21 +422,21 @@ func (c *Client) handleEvent(raw any) {
 	case *events.StreamReplaced:
 		c.publish(func(s *Status) {
 			s.State = StateFailed
-			s.Detail = "another client took over the session"
-			s.Err = "This session was opened somewhere else. Restart the add-on to take it back."
+			s.Detail = lang.Msg("wa.replaced")
+			s.ErrHint = lang.Msg("wa.err.replaced")
 		})
 
 	case *events.ClientOutdated:
 		c.publish(func(s *Status) {
 			s.State = StateFailed
-			s.Detail = "WhatsApp considers this client outdated"
-			s.Err = "Update the add-on: WhatsApp refuses to talk to this version."
+			s.Detail = lang.Msg("wa.outdated")
+			s.ErrHint = lang.Msg("wa.err.outdated")
 		})
 
 	case *events.TemporaryBan:
 		c.publish(func(s *Status) {
 			s.State = StateFailed
-			s.Detail = "WhatsApp temporarily banned this number"
+			s.Detail = lang.Msg("wa.banned")
 			s.Err = event.String()
 		})
 	}
@@ -548,7 +569,7 @@ func (c *Client) publish(change func(*Status)) {
 	listener := c.onStatus
 	c.mu.Unlock()
 
-	if listener != nil && after != before {
+	if listener != nil && !after.sameAs(before) {
 		listener(after)
 	}
 }
