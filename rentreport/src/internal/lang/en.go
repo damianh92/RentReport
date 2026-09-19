@@ -165,7 +165,6 @@ Commands:
 	"wa.replaced":           "another client took over the session",
 	"wa.outdated":           "WhatsApp considers this client outdated",
 	"wa.banned":             "WhatsApp temporarily banned this number",
-	"wa.not_running":        "not running",
 
 	"wa.err.logged_out": "WhatsApp closed the session: %s",
 	"wa.err.replaced":   "This session was opened somewhere else. Restart the add-on to take it back.",

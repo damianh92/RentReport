@@ -97,6 +97,11 @@ type driveAttributes struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// stateNotRunning is what the WhatsApp attribute reports when no session is
+// wired at all. It sits in the same field as the whatsapp.State values, so it
+// stays English the way they do: automations key off this attribute.
+const stateNotRunning = "not running"
+
 // Overall states of the status sensor.
 const (
 	statusSetupIncomplete = "setup incomplete"
@@ -224,7 +229,7 @@ func (b *Bridge) history(receipts []store.Receipt) []receiptEntry {
 
 func (b *Bridge) whatsappState() (string, whatsappAttributes) {
 	attributes := whatsappAttributes{
-		State:     b.t.T("wa.not_running"),
+		State:     stateNotRunning,
 		Recipient: b.cfg.WhatsAppRecipient,
 	}
 	if b.session == nil {

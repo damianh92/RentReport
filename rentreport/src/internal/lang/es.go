@@ -162,7 +162,6 @@ Comandos:
 	"wa.replaced":           "otro cliente tomó la sesión",
 	"wa.outdated":           "WhatsApp considera que este cliente está desactualizado",
 	"wa.banned":             "WhatsApp bloqueó temporalmente este número",
-	"wa.not_running":        "sin ejecutar",
 
 	"wa.err.logged_out": "WhatsApp cerró la sesión: %s",
 	"wa.err.replaced":   "Esta sesión se abrió en otro lado. Reiniciá el add-on para recuperarla.",
