@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.7.0
+
+The WhatsApp session looks after itself, and tells you when it cannot.
+
+- A watchdog forces a reconnect once the session has been unreachable for five
+  minutes. whatsmeow recovers on its own within seconds many times a day and is
+  left alone; this only steps in when it does not, such as a first connection
+  that failed before the network was up, or a backoff grown longer than the
+  outage it was waiting out.
+- A Telegram warning when the session has been unusable for longer than
+  `whatsapp_alert_hours` (default 6, `0` switches it off), and a message when it
+  comes back. Until now a session going offline was never reported, on the
+  grounds that it reconnects by itself — true of a two second gap, not of a
+  five hour one, and the failure would only surface on rent day.
+- The status entity tells a dropped socket apart from an unlinked phone:
+  `whatsapp offline` against `whatsapp not linked`. They need different
+  reactions and only one of them needs a QR code scanned. A five second
+  reconnect used to report the phone as unlinked.
+- The WhatsApp entity carries `offline_since`, so an automation can act on the
+  length of an outage without tracking the state changes itself.
+- Fixed: a session that was already unlinked when the add-on started was never
+  reported, because the notification required a previously working session and
+  the Telegram bot was not wired up yet at that point.
+
 ## 0.6.0
 
 The add-on speaks Spanish. Everything a person reads — the Telegram bot, the

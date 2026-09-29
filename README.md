@@ -83,3 +83,4 @@ try the flow before installing anything on the Pi.
 - [x] WhatsApp: device linking via QR, image and document delivery
 - [x] MQTT entities published to Home Assistant with discovery
 - [x] English and Spanish throughout, including the Telegram commands
+- [x] Watchdog and Telegram warning for a WhatsApp session that stays down

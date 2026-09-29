@@ -128,8 +128,10 @@ Commands:
 
 	"notify.unlinked": "WhatsApp is no longer linked: %s\n\n" +
 		"Open the RentReport panel and scan the QR code. Receipts cannot be forwarded until then.",
-	"notify.attention": "The WhatsApp session needs attention: %s\n%s",
-	"notify.relinked":  "WhatsApp is linked again. Receipts can be forwarded.",
+	"notify.attention":    "The WhatsApp session needs attention: %s\n%s",
+	"notify.relinked":     "WhatsApp is linked again. Receipts can be forwarded.",
+	"notify.offline_long": "WhatsApp has been offline for %s, so receipts cannot be forwarded. Open the RentReport panel to check: if the phone unlinked the device, a new QR code has to be scanned.",
+	"notify.back_online":  "WhatsApp is back online. Receipts can be forwarded again.",
 
 	// -----------------------------------------------------------------
 	// Pipeline stages. These are shown both on Telegram and on the panel,

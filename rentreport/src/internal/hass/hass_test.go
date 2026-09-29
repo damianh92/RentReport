@@ -113,14 +113,55 @@ func TestTheStatusNamesWhatIsMissing(t *testing.T) {
 		t.Errorf("status = %q, want %q", got, statusWhatsAppMissing)
 	}
 
-	bridge.session = &fakeSession{fakeStage: fakeStage{available: true}}
+	bridge.session = linkedSession()
 	if got := bridge.report(now()).Status; got != statusReady {
 		t.Errorf("status = %q, want %q", got, statusReady)
 	}
 }
 
+// A dropped socket and an unlinked phone need different reactions from the
+// user: one fixes itself, the other needs a QR code scanned. The status has to
+// say which, because the socket drops and recovers many times a day.
+func TestADroppedSocketIsNotAnUnlinkedPhone(t *testing.T) {
+	bridge := testBridge(t, testConfig(), &fakeStage{available: true}, linkedSession())
+
+	// Linked, but the socket is down: whatsmeow is reconnecting.
+	bridge.session = &fakeSession{
+		status: whatsapp.Status{State: whatsapp.StateOffline, OfflineSince: now()},
+	}
+	if got := bridge.report(now()).Status; got != statusWhatsAppOffline {
+		t.Errorf("a linked session with no socket = %q, want %q", got, statusWhatsAppOffline)
+	}
+
+	// The phone dropped the device; this one needs a person.
+	bridge.session = &fakeSession{status: whatsapp.Status{State: whatsapp.StateNeedsLink}}
+	if got := bridge.report(now()).Status; got != statusWhatsAppMissing {
+		t.Errorf("an unlinked session = %q, want %q", got, statusWhatsAppMissing)
+	}
+}
+
+// The outage start is published so an automation can act on how long it has
+// lasted without having to remember the state changes itself.
+func TestTheOutageStartIsPublished(t *testing.T) {
+	bridge := testBridge(t, testConfig(), &fakeStage{available: true}, linkedSession())
+
+	if got := bridge.report(now()).WhatsAppAttributes.OfflineSince; got != "" {
+		t.Errorf("a working session reports offline_since = %q, want it absent", got)
+	}
+
+	down := now().Add(-7 * time.Hour)
+	bridge.session = &fakeSession{
+		status: whatsapp.Status{State: whatsapp.StateOffline, OfflineSince: down},
+	}
+
+	want := down.In(bridge.cfg.Location()).Format(time.RFC3339)
+	if got := bridge.report(now()).WhatsAppAttributes.OfflineSince; got != want {
+		t.Errorf("offline_since = %q, want %q", got, want)
+	}
+}
+
 func TestAReceiptThatWasNeverForwardedShowsAsFailed(t *testing.T) {
-	bridge := testBridge(t, testConfig(), &fakeStage{available: true}, &fakeSession{fakeStage: fakeStage{available: true}})
+	bridge := testBridge(t, testConfig(), &fakeStage{available: true}, linkedSession())
 
 	mustAdd(t, bridge.store, store.Receipt{
 		Period:     "2026-08",
@@ -143,7 +184,7 @@ func TestAReceiptThatWasNeverForwardedShowsAsFailed(t *testing.T) {
 }
 
 func TestADeliveredReceiptCarriesATimestamp(t *testing.T) {
-	bridge := testBridge(t, testConfig(), &fakeStage{available: true}, &fakeSession{fakeStage: fakeStage{available: true}})
+	bridge := testBridge(t, testConfig(), &fakeStage{available: true}, linkedSession())
 
 	delivered := now()
 	mustAdd(t, bridge.store, store.Receipt{
@@ -171,7 +212,7 @@ func TestADeliveredReceiptCarriesATimestamp(t *testing.T) {
 }
 
 func TestTheReceiptListIsBounded(t *testing.T) {
-	bridge := testBridge(t, testConfig(), &fakeStage{available: true}, &fakeSession{fakeStage: fakeStage{available: true}})
+	bridge := testBridge(t, testConfig(), &fakeStage{available: true}, linkedSession())
 
 	for month := 1; month <= 12; month++ {
 		for year := 2024; year <= 2026; year++ {
@@ -267,7 +308,7 @@ func TestEveryEntityIsDiscoverable(t *testing.T) {
 
 func TestTheEntitiesAreAnnouncedAndKeptUpToDate(t *testing.T) {
 	broker := startRecorder(t)
-	bridge := testBridge(t, testConfig(), &fakeStage{available: true}, &fakeSession{fakeStage: fakeStage{available: true}})
+	bridge := testBridge(t, testConfig(), &fakeStage{available: true}, linkedSession())
 	bridge.manual = Broker{Host: "127.0.0.1", Port: broker.port()}
 	bridge.interval = 20 * time.Millisecond
 
@@ -353,7 +394,7 @@ func TestTheEntitiesCanBeSwitchedOff(t *testing.T) {
 	cfg := testConfig()
 	cfg.MQTTEnabled = false
 
-	bridge := testBridge(t, cfg, &fakeStage{available: true}, &fakeSession{fakeStage: fakeStage{available: true}})
+	bridge := testBridge(t, cfg, &fakeStage{available: true}, linkedSession())
 	bridge.manual = Broker{Host: "127.0.0.1", Port: 1}
 
 	if err := bridge.Run(context.Background()); err != nil {
@@ -435,6 +476,16 @@ type fakeSession struct {
 }
 
 func (f *fakeSession) Status() whatsapp.Status { return f.status }
+
+// linkedSession is a session that is up. A real one that can send always
+// reports StateLinked as well as being available, and the status entity now
+// tells those two apart, so the fake has to be consistent about both.
+func linkedSession() *fakeSession {
+	return &fakeSession{
+		fakeStage: fakeStage{available: true},
+		status:    whatsapp.Status{State: whatsapp.StateLinked},
+	}
+}
 
 // ---------------------------------------------------------------------------
 // A broker that records what the bridge publishes.

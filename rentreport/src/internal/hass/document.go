@@ -90,6 +90,9 @@ type whatsappAttributes struct {
 	Phone     string `json:"phone,omitempty"`
 	Recipient string `json:"recipient,omitempty"`
 	Error     string `json:"error,omitempty"`
+	// OfflineSince lets an automation act on the length of an outage without
+	// having to track the state changes itself.
+	OfflineSince string `json:"offline_since,omitempty"`
 }
 
 type driveAttributes struct {
@@ -107,6 +110,7 @@ const (
 	statusSetupIncomplete = "setup incomplete"
 	statusDriveMissing    = "drive not authorized"
 	statusWhatsAppMissing = "whatsapp not linked"
+	statusWhatsAppOffline = "whatsapp offline"
 	statusDeliveryFailed  = "delivery failed"
 	statusReady           = "ready"
 )
@@ -167,8 +171,10 @@ func (b *Bridge) statusState(receipts []store.Receipt) (string, statusAttributes
 		return statusSetupIncomplete, attributes
 	case !b.driveAvailable():
 		return statusDriveMissing, attributes
-	case !b.whatsappAvailable():
+	case !b.whatsappLinked():
 		return statusWhatsAppMissing, attributes
+	case !b.whatsappAvailable():
+		return statusWhatsAppOffline, attributes
 	case len(receipts) > 0 && receipts[0].Status != store.StatusDelivered:
 		return statusDeliveryFailed, attributes
 	default:
@@ -241,6 +247,7 @@ func (b *Bridge) whatsappState() (string, whatsappAttributes) {
 	attributes.Detail = b.t.Render(status.Detail)
 	attributes.Phone = status.Phone
 	attributes.Error = b.errorText(status)
+	attributes.OfflineSince = b.timestamp(status.OfflineSince)
 
 	return onOff(b.session.Available()), attributes
 }
@@ -272,6 +279,13 @@ func (b *Bridge) errorText(status whatsapp.Status) string {
 
 func (b *Bridge) whatsappAvailable() bool {
 	return b.session != nil && b.session.Available()
+}
+
+// whatsappLinked reports whether a phone is linked, whatever the socket is
+// doing. A dropped socket is not an unlinked phone: it comes back by itself
+// within seconds, many times a day, and only one of the two needs a QR code.
+func (b *Bridge) whatsappLinked() bool {
+	return b.session != nil && b.session.Status().Linked()
 }
 
 // label renders a period the way the rest of the add-on does.

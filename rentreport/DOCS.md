@@ -118,6 +118,7 @@ working; that is a WhatsApp rule, not an add-on limitation.
 | `filename_template` | Receipt file name, without extension. See placeholders below. |
 | `whatsapp_recipient` | Landlord's number in international format, e.g. `+5491122334455`. |
 | `whatsapp_caption` | Caption sent with the receipt. Same placeholders. |
+| `whatsapp_alert_hours` | Warn over Telegram once the session has been offline this long. Default `6`, `0` switches it off. See below. |
 | `mqtt_enabled` | Publish the Home Assistant entities. Default `true`. |
 | `mqtt_host` | Broker host. Leave empty to use the one Home Assistant hands out. |
 | `mqtt_port` | Broker port. Leave at `0` for `1883`, or `8883` with TLS. |
@@ -145,6 +146,43 @@ Three things deliberately stay English whatever it says:
 
 The **Configuration** tab names and explains each option in the language of the
 Home Assistant user, which is separate from this option.
+
+### Keeping the WhatsApp session alive
+
+The add-on holds a permanent connection as a linked companion device, the same
+way WhatsApp Web does. That connection is what keeps the phone from dropping the
+device: WhatsApp unlinks a companion that has not connected for around two
+weeks, so the add-on being up is all that is needed. Sending a message once a
+month is not.
+
+The socket itself is not stable, and does not need to be. It drops and comes
+back within seconds, several times a day — that is normal, and the log says so:
+
+```
+ERROR Error reading from websocket: EOF
+INFO  whatsapp session state=offline detail="offline, reconnecting"
+INFO  whatsapp session state=linked  detail=connected
+```
+
+Those gaps are never reported. Two things cover the cases that are not routine:
+
+- After five minutes down, a watchdog forces a reconnect. whatsmeow retries on
+  its own first; this is the net for a first connection that failed before the
+  network was up, or a retry backoff that grew longer than the outage.
+- After `whatsapp_alert_hours` down, the bot sends a Telegram warning, once per
+  outage, and another message when the session comes back. Set it to `0` to
+  switch that off.
+
+The point of the warning is timing. Sending a receipt is a monthly job, so a
+session that broke in week one would otherwise be discovered on rent day. Six
+hours still leaves more than a week to fix it before the phone unlinks the
+device.
+
+If the phone *has* unlinked it, reconnecting cannot help and the panel asks for
+a new QR code. `sensor.rentreport_status` distinguishes the two: `whatsapp
+offline` is the socket and fixes itself, `whatsapp not linked` needs you. The
+WhatsApp entity also carries an `offline_since` attribute if you would rather
+write your own automation than use the Telegram warning.
 
 ### Template placeholders
 
@@ -232,12 +270,18 @@ dashboard card that keys off `ready` keeps working when you switch language.
 
 | Entity | State | Useful attributes |
 | --- | --- | --- |
-| `sensor.rentreport_status` | `ready`, `setup incomplete`, `drive not authorized`, `whatsapp not linked` or `delivery failed` | `missing`, `pending`, `receipts` |
+| `sensor.rentreport_status` | `ready`, `setup incomplete`, `drive not authorized`, `whatsapp not linked`, `whatsapp offline` or `delivery failed` | `missing`, `pending`, `receipts` |
 | `sensor.rentreport_current_period` | `2026-09` | `label`, `archived`, `delivered`, `rollover_day` |
 | `sensor.rentreport_last_delivery` | Timestamp of the last forwarded receipt, unknown until there is one | `period`, `file`, `url`, `status`, `error` |
 | `sensor.rentreport_receipts` | Number of archived receipts | `receipts`: the last 24, with period, file, status and Drive link |
-| `binary_sensor.rentreport_whatsapp` | Connectivity of the WhatsApp session | `state`, `detail`, `phone` |
+| `binary_sensor.rentreport_whatsapp` | Connectivity of the WhatsApp session | `state`, `detail`, `phone`, `offline_since` |
 | `binary_sensor.rentreport_google_drive` | Whether Drive is authorized | `folder`, `reason` |
+
+`whatsapp offline` and `whatsapp not linked` are deliberately separate states.
+The socket dropping is routine and fixes itself within seconds; an unlinked
+phone needs a QR code scanned. Alert on the second one, not the first — or on
+`offline_since` on the WhatsApp entity, which is when the current outage began
+and is empty while the session works.
 
 Everything is published to a single retained topic, `rentreport/state`, so an
 update costs one message rather than a dozen. The entities go unavailable when
@@ -317,3 +361,8 @@ Feature complete. A receipt confirmed on Telegram is archived in Google Drive
 and forwarded over WhatsApp from your own number, the add-on reports itself to
 Home Assistant as MQTT entities, and everything you read is available in
 English and Spanish.
+
+Because sending a receipt is a monthly job, the part that needs watching is the
+WhatsApp session between one month and the next: it reconnects on its own, a
+watchdog steps in when it does not, and the bot warns you over Telegram if it
+stays down long enough to matter.

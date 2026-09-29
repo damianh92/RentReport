@@ -126,8 +126,10 @@ Comandos:
 
 	"notify.unlinked": "WhatsApp ya no está vinculado: %s\n\n" +
 		"Abrí el panel de RentReport y escaneá el código QR. Hasta entonces no se pueden enviar comprobantes.",
-	"notify.attention": "La sesión de WhatsApp necesita atención: %s\n%s",
-	"notify.relinked":  "WhatsApp se vinculó de nuevo. Ya se pueden enviar comprobantes.",
+	"notify.attention":    "La sesión de WhatsApp necesita atención: %s\n%s",
+	"notify.relinked":     "WhatsApp se vinculó de nuevo. Ya se pueden enviar comprobantes.",
+	"notify.offline_long": "WhatsApp lleva %s sin conexión, así que no se pueden reenviar comprobantes. Abrí el panel de RentReport para ver qué pasa: si el teléfono desvinculó el dispositivo, hay que escanear un QR nuevo.",
+	"notify.back_online":  "WhatsApp volvió a conectarse. Ya se pueden reenviar comprobantes.",
 
 	// -----------------------------------------------------------------
 	// Pipeline stages

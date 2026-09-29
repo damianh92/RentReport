@@ -1,5 +1,5 @@
 name: RentReport
-version: "0.6.0"
+version: "0.7.0"
 slug: rentreport
 description: Receive rent receipts on Telegram, archive them in Google Drive and forward them over WhatsApp
 url: https://github.com/CHANGEME/RentReport/tree/main/rentreport
@@ -30,6 +30,7 @@ options:
   filename_template: "{YYYY}-{MM} - Rent"
   whatsapp_recipient: ""
   whatsapp_caption: "Rent receipt for {MONTH} {YYYY}"
+  whatsapp_alert_hours: 6
   mqtt_enabled: true
   mqtt_host: ""
   mqtt_port: 0
@@ -49,6 +50,7 @@ schema:
   filename_template: str
   whatsapp_recipient: str?
   whatsapp_caption: str
+  whatsapp_alert_hours: int(0,720)
   mqtt_enabled: bool
   mqtt_host: str?
   mqtt_port: int(0,65535)?

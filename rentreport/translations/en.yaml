@@ -23,6 +23,9 @@ configuration:
   whatsapp_caption:
     name: WhatsApp caption
     description: Caption sent with the receipt. Same placeholders as the file name.
+  whatsapp_alert_hours:
+    name: Offline warning after
+    description: 'Hours the WhatsApp session may stay offline before a Telegram warning is sent. The socket drops and recovers many times a day, so short gaps are never reported. 0 disables the warning.'
   mqtt_enabled:
     name: Publish Home Assistant entities
     description: Publish the add-on state over MQTT discovery. Needs a broker, usually the Mosquitto broker add-on.

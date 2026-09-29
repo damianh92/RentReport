@@ -66,6 +66,10 @@ type Status struct {
 	QRExpiresAt time.Time
 	// Phone is the linked number, empty until a phone is linked.
 	Phone string
+	// OfflineSince is when the session last stopped being able to send, zero
+	// while it can. A reconnect clears it, so its age is the length of the
+	// current outage rather than of every outage.
+	OfflineSince time.Time
 }
 
 // sameAs compares two snapshots. Status carries deferred messages, which hold
@@ -80,6 +84,9 @@ func (s Status) sameAs(other Status) bool {
 		s.Phone == other.Phone
 }
 
+// Usable reports whether the session can send right now.
+func (s Status) Usable() bool { return s.State == StateLinked }
+
 // Linked reports whether a phone is linked, whatever the socket is doing.
 func (s Status) Linked() bool {
 	return s.State == StateLinked || s.State == StateOffline
@@ -91,6 +98,9 @@ type Client struct {
 	deviceName string
 	log        *slog.Logger
 	onStatus   func(Status)
+
+	// now is the clock, replaceable so tests need not wait out an outage.
+	now func() time.Time
 
 	mu        sync.Mutex
 	client    *whatsmeow.Client
@@ -110,6 +120,8 @@ type Options struct {
 	Logger     *slog.Logger
 	// OnStatus is called whenever the session state changes.
 	OnStatus func(Status)
+	// Now replaces the clock in tests.
+	Now func() time.Time
 }
 
 // New builds a Client. Nothing is opened until Run is called.
@@ -126,11 +138,17 @@ func New(opts Options) *Client {
 	// This is what the phone lists under Linked devices.
 	store.DeviceProps.Os = proto.String(name)
 
+	clock := opts.Now
+	if clock == nil {
+		clock = time.Now
+	}
+
 	return &Client{
 		path:       opts.Path,
 		deviceName: name,
 		log:        log,
 		onStatus:   opts.OnStatus,
+		now:        clock,
 		status:     Status{State: StateStarting, Detail: lang.Msg("wa.not_started")},
 		recipients: map[string]types.JID{},
 	}
@@ -189,6 +207,8 @@ func (c *Client) Run(ctx context.Context) error {
 			})
 		}
 	}
+
+	go c.watch(ctx)
 
 	<-ctx.Done()
 
@@ -565,12 +585,74 @@ func (c *Client) publish(change func(*Status)) {
 	c.mu.Lock()
 	before := c.status
 	change(&c.status)
+	// OfflineSince is bookkeeping rather than something a caller sets, so it
+	// is maintained in one place. It marks when the session stopped being
+	// able to send, which is what tells a two second reconnect apart from an
+	// outage worth warning about.
+	if c.status.Usable() {
+		c.status.OfflineSince = time.Time{}
+	} else if c.status.OfflineSince.IsZero() {
+		c.status.OfflineSince = c.now()
+	}
 	after := c.status
 	listener := c.onStatus
 	c.mu.Unlock()
 
 	if listener != nil && !after.sameAs(before) {
 		listener(after)
+	}
+}
+
+// watchInterval is how often the watchdog looks at the socket, and
+// reconnectAfter how long whatsmeow is left to retry on its own first.
+// whatsmeow reconnects within seconds dozens of times a day and needs no
+// help; the watchdog is the net for the times it never gets there, such as a
+// Connect that failed before the network was up, or a backoff grown longer
+// than the outage it was waiting out.
+const (
+	watchInterval  = 2 * time.Minute
+	reconnectAfter = 5 * time.Minute
+)
+
+// watch forces a reconnect once the session has been down long enough that
+// whatsmeow is plainly not recovering by itself.
+func (c *Client) watch(ctx context.Context) {
+	ticker := time.NewTicker(watchInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			c.reconnectIfStuck()
+		}
+	}
+}
+
+// stuck reports whether the outage has run long enough that whatsmeow is
+// plainly not getting out of it on its own.
+func (c *Client) stuck() bool {
+	down := c.Status().OfflineSince
+	return !down.IsZero() && c.now().Sub(down) >= reconnectAfter
+}
+
+func (c *Client) reconnectIfStuck() {
+	client := c.current()
+	// A cleared store means no phone is linked, so there is nothing to
+	// reconnect to: that wait is for a QR code, not for the socket.
+	if client == nil || client.Store.ID == nil || client.IsConnected() || !c.stuck() {
+		return
+	}
+
+	c.log.Warn("the whatsapp socket is still down, forcing a reconnect",
+		"offline_for", c.now().Sub(c.Status().OfflineSince).Round(time.Second))
+
+	// Disconnecting first is what makes the retry count: whatsmeow treats
+	// Connect on a half open socket as a no-op.
+	client.Disconnect()
+	if err := client.Connect(); err != nil {
+		c.log.Warn("forcing a whatsapp reconnect failed", "error", err)
 	}
 }
 

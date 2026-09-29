@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"rentreport/internal/lang"
 )
@@ -29,6 +30,33 @@ func TestTheEntitiesAreOnUnlessTurnedOff(t *testing.T) {
 
 			if cfg.MQTTEnabled != test.want {
 				t.Errorf("MQTTEnabled = %v, want %v", cfg.MQTTEnabled, test.want)
+			}
+		})
+	}
+}
+
+// The outage warning is the other option whose default is not its zero value:
+// zero is a meaningful setting that switches it off, so an absent key has to
+// arrive as the default instead.
+func TestTheOutageWarningDefaultsToSixHours(t *testing.T) {
+	tests := []struct {
+		name    string
+		options string
+		want    time.Duration
+	}{
+		{name: "absent", options: `{"telegram_token":"t"}`, want: 6 * time.Hour},
+		{name: "set", options: `{"whatsapp_alert_hours":48}`, want: 48 * time.Hour},
+		{name: "off", options: `{"whatsapp_alert_hours":0}`, want: 0},
+		// Out of range is a typo, not an instruction: fall back rather than
+		// leave the session unwatched for a decade.
+		{name: "negative", options: `{"whatsapp_alert_hours":-3}`, want: 6 * time.Hour},
+		{name: "absurd", options: `{"whatsapp_alert_hours":100000}`, want: 6 * time.Hour},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := load(t, test.options).WhatsAppAlertAfter(); got != test.want {
+				t.Errorf("WhatsAppAlertAfter = %v, want %v", got, test.want)
 			}
 		})
 	}

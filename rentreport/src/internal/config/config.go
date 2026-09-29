@@ -31,6 +31,9 @@ type Config struct {
 	FilenameTemplate   string `json:"filename_template"`
 	WhatsAppRecipient  string `json:"whatsapp_recipient"`
 	WhatsAppCaption    string `json:"whatsapp_caption"`
+	// WhatsAppAlertHours is how long the session may stay unusable before
+	// Telegram is told. Zero switches the warning off.
+	WhatsAppAlertHours int    `json:"whatsapp_alert_hours"`
 	MQTTEnabled        bool   `json:"mqtt_enabled"`
 	MQTTHost           string `json:"mqtt_host"`
 	MQTTPort           int    `json:"mqtt_port"`
@@ -55,6 +58,8 @@ const (
 	defaultDriveFolderName  = "Rent Receipts"
 	defaultFilenameTemplate = "{YYYY}-{MM} - Rent"
 	defaultWhatsAppCaption  = "Rent receipt for {MONTH} {YYYY}"
+	defaultWhatsAppAlert    = 6
+	maxWhatsAppAlertHours   = 720
 	defaultRolloverDay      = 28
 	defaultTimezone         = "UTC"
 	defaultLocale           = "en"
@@ -74,7 +79,9 @@ func Load(path string) (*Config, error) {
 
 	// Unmarshal leaves absent keys alone, so presetting the value here is
 	// what makes the entities opt out rather than opt in.
-	cfg := &Config{MQTTEnabled: true}
+	// Presetting these is what makes an absent key take the default while an
+	// explicit zero or false still turns the feature off.
+	cfg := &Config{MQTTEnabled: true, WhatsAppAlertHours: defaultWhatsAppAlert}
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parsing options file: %w", err)
 	}
@@ -105,6 +112,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.MQTTPort < 0 || c.MQTTPort > 65535 {
 		c.MQTTPort = 0
+	}
+	if c.WhatsAppAlertHours < 0 || c.WhatsAppAlertHours > maxWhatsAppAlertHours {
+		c.WhatsAppAlertHours = defaultWhatsAppAlert
 	}
 	if c.RolloverDay < 1 || c.RolloverDay > 31 {
 		c.RolloverDay = defaultRolloverDay
@@ -164,6 +174,13 @@ func (c *Config) Location() *time.Location {
 		return time.UTC
 	}
 	return c.location
+}
+
+// WhatsAppAlertAfter is how long the session may stay unusable before Telegram
+// is told. Zero means never: the socket drops and recovers many times a day,
+// and only a long outage is worth waking the user for.
+func (c *Config) WhatsAppAlertAfter() time.Duration {
+	return time.Duration(c.WhatsAppAlertHours) * time.Hour
 }
 
 // Lang returns the catalog of the configured language. Every user facing

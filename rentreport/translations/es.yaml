@@ -23,6 +23,9 @@ configuration:
   whatsapp_caption:
     name: Texto de WhatsApp
     description: Texto que acompaña al comprobante. Mismos marcadores que el nombre de archivo.
+  whatsapp_alert_hours:
+    name: Avisar tras estar sin conexión
+    description: 'Horas que la sesión de WhatsApp puede estar caída antes de avisar por Telegram. El socket se cae y se recupera varias veces al día, así que los baches cortos nunca se reportan. 0 desactiva el aviso.'
   mqtt_enabled:
     name: Publicar entidades en Home Assistant
     description: Publica el estado del add-on por MQTT discovery. Necesita un broker, normalmente el add-on Mosquitto broker.

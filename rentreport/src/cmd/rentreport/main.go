@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -126,6 +127,13 @@ func run() error {
 	}
 	startWhatsApp(ctx, &workers, log, messenger)
 	startHomeAssistant(ctx, &workers, log, bridge)
+
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+
+		notify.watchSession(ctx, messenger.Status, cfg.WhatsAppAlertAfter())
+	}()
 
 	server := &http.Server{
 		Addr: envOr(envIngressAddr, defaultIngressAddr),
@@ -252,6 +260,83 @@ type notifier struct {
 	send  func(string)
 	nudge func()
 	last  whatsapp.State
+	// alerted records that the current outage has already been reported, so a
+	// session that stays down does not repeat itself every check.
+	alerted bool
+}
+
+// sessionCheckInterval is how often the length of an outage is measured. The
+// warning window is hours, so checking every few minutes is precise enough and
+// costs nothing.
+const sessionCheckInterval = 5 * time.Minute
+
+// watchSession warns once when the session has been unusable for longer than
+// the configured window, and again when it comes back. onStatus deliberately
+// stays quiet about a session going offline because it almost always returns
+// within seconds; this is what notices when it does not.
+func (n *notifier) watchSession(ctx context.Context, status func() whatsapp.Status, after time.Duration) {
+	if after <= 0 {
+		return
+	}
+
+	ticker := time.NewTicker(sessionCheckInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			n.checkSession(status(), after)
+		}
+	}
+}
+
+// checkSession reports a crossing of the warning window in either direction.
+func (n *notifier) checkSession(status whatsapp.Status, after time.Duration) {
+	down := time.Duration(0)
+	if !status.OfflineSince.IsZero() {
+		down = time.Since(status.OfflineSince)
+	}
+	// A zero window switches the warning off, which the option documents.
+	stale := after > 0 && down >= after
+
+	n.mu.Lock()
+	send, alerted := n.send, n.alerted
+	// Without a Telegram bot there is nobody to tell, so the outage is not
+	// marked as reported either: the first message still arrives if one
+	// appears later.
+	if send != nil {
+		n.alerted = stale
+	}
+	n.mu.Unlock()
+
+	if send == nil || stale == alerted {
+		return
+	}
+	if stale {
+		send(n.t.T("notify.offline_long", humanDuration(down)))
+		return
+	}
+	send(n.t.T("notify.back_online"))
+}
+
+// clearAlert forgets an outage warning. A session that comes back from being
+// unlinked already says so, and one message about it is enough.
+func (n *notifier) clearAlert() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.alerted = false
+}
+
+// humanDuration renders how long an outage has lasted. The unit is a symbol so
+// that no language needs a plural form of it.
+func humanDuration(d time.Duration) string {
+	if hours := int(d.Hours()); hours >= 48 {
+		return fmt.Sprintf("%d d", hours/24)
+	}
+	return fmt.Sprintf("%d h", int(d.Hours()))
 }
 
 // setSender wires the notifier to the Telegram bot once it exists.
@@ -302,6 +387,7 @@ func (n *notifier) onStatus(status whatsapp.Status) {
 	case whatsapp.StateLinked:
 		if previous == whatsapp.StateNeedsLink {
 			send(n.t.T("notify.relinked"))
+			n.clearAlert()
 		}
 	}
 }
