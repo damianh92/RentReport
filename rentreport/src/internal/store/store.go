@@ -31,34 +31,94 @@ const (
 	StatusFailed Status = "failed"
 )
 
-// Pending is a receipt waiting for the user to confirm it in Telegram.
+// Pending is a receipt waiting for the user to confirm it in Telegram. A
+// receipt sent as an album carries one file per photo.
 type Pending struct {
-	ID          string    `json:"id"`
-	ChatID      int64     `json:"chat_id"`
-	SourceMsgID int64     `json:"source_message_id"`
-	PromptMsgID int64     `json:"prompt_message_id"`
-	FileID      string    `json:"file_id"`
-	FileName    string    `json:"file_name"`
-	MIMEType    string    `json:"mime_type"`
-	Kind        string    `json:"kind"`
-	Size        int64     `json:"size"`
-	Period      string    `json:"period"`
-	RequestedBy string    `json:"requested_by"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID          string        `json:"id"`
+	ChatID      int64         `json:"chat_id"`
+	SourceMsgID int64         `json:"source_message_id"`
+	PromptMsgID int64         `json:"prompt_message_id"`
+	Files       []PendingFile `json:"files"`
+	Period      string        `json:"period"`
+	RequestedBy string        `json:"requested_by"`
+	CreatedAt   time.Time     `json:"created_at"`
 }
 
-// Receipt is one archived rent receipt.
+// PendingFile is one file of a pending receipt, still on Telegram.
+type PendingFile struct {
+	FileID   string `json:"file_id"`
+	FileName string `json:"file_name"`
+	MIMEType string `json:"mime_type"`
+	Kind     string `json:"kind"`
+	Size     int64  `json:"size"`
+}
+
+// Size is the combined size of the files.
+func (p Pending) Size() int64 {
+	var total int64
+	for _, file := range p.Files {
+		total += file.Size
+	}
+	return total
+}
+
+// UnmarshalJSON also reads a confirmation stored before receipts could hold
+// several files, so one left open across an update can still be confirmed.
+func (p *Pending) UnmarshalJSON(data []byte) error {
+	type plain Pending
+	var decoded struct {
+		plain
+		PendingFile
+	}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*p = Pending(decoded.plain)
+	if len(p.Files) == 0 && decoded.FileID != "" {
+		p.Files = []PendingFile{decoded.PendingFile}
+	}
+	return nil
+}
+
+// Receipt is one archived rent receipt. The top level fields describe its
+// first file, which is what the panel and Home Assistant link to; Files lists
+// all of them.
 type Receipt struct {
-	Period      string     `json:"period"`
-	FileName    string     `json:"file_name"`
-	MIMEType    string     `json:"mime_type"`
-	Size        int64      `json:"size"`
-	DriveFileID string     `json:"drive_file_id,omitempty"`
-	DriveURL    string     `json:"drive_url,omitempty"`
-	ArchivedAt  time.Time  `json:"archived_at"`
-	DeliveredAt *time.Time `json:"delivered_at,omitempty"`
-	Status      Status     `json:"status"`
-	Error       string     `json:"error,omitempty"`
+	Period      string        `json:"period"`
+	FileName    string        `json:"file_name"`
+	MIMEType    string        `json:"mime_type"`
+	Size        int64         `json:"size"`
+	DriveFileID string        `json:"drive_file_id,omitempty"`
+	DriveURL    string        `json:"drive_url,omitempty"`
+	Files       []ReceiptFile `json:"files,omitempty"`
+	ArchivedAt  time.Time     `json:"archived_at"`
+	DeliveredAt *time.Time    `json:"delivered_at,omitempty"`
+	Status      Status        `json:"status"`
+	Error       string        `json:"error,omitempty"`
+}
+
+// ReceiptFile is one archived file of a receipt.
+type ReceiptFile struct {
+	FileName    string `json:"file_name"`
+	MIMEType    string `json:"mime_type"`
+	Size        int64  `json:"size"`
+	DriveFileID string `json:"drive_file_id,omitempty"`
+	DriveURL    string `json:"drive_url,omitempty"`
+}
+
+// Parts returns the files of the receipt. A receipt recorded before receipts
+// could hold several files has only the top level fields.
+func (r Receipt) Parts() []ReceiptFile {
+	if len(r.Files) > 0 {
+		return r.Files
+	}
+	return []ReceiptFile{{
+		FileName:    r.FileName,
+		MIMEType:    r.MIMEType,
+		Size:        r.Size,
+		DriveFileID: r.DriveFileID,
+		DriveURL:    r.DriveURL,
+	}}
 }
 
 type state struct {

@@ -223,6 +223,12 @@ the recipient, plus four buttons:
 Nothing is uploaded or sent until Confirm is pressed. Confirmations stay
 actionable for 24 hours and survive add-on restarts.
 
+A receipt that takes more than one photo, front and back for instance, is sent
+as an album: select the photos together in Telegram. They get one
+confirmation, and each file is archived under the template name with its page
+number, `2026-09 - Rent (1).jpg`, `2026-09 - Rent (2).jpg`. Photos sent one by
+one, as separate messages, are separate receipts.
+
 ### Commands
 
 | English | Spanish | Effect |
@@ -248,9 +254,12 @@ a PDF, or a HEIC photo — is sent as a document with the file name as the
 title. PNG receipts are converted to JPEG, which is what WhatsApp previews
 reliably.
 
+The photos of an album are sent in the order they were sent to the group,
+with the caption on the first one only.
+
 If delivery fails but the upload worked, the receipt stays in Drive and
-`/resend` sends it again by reading the bytes back from Drive. Nothing is ever
-uploaded twice.
+`/resend` sends it again, every file of it, by reading the bytes back from
+Drive. Nothing is ever uploaded twice.
 
 ## Home Assistant entities
 

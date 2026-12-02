@@ -50,6 +50,8 @@ Commands:
 	"bot.file.unsupported":  "I cannot archive this file: the format %s is not supported.\n\nSend a photo, an image file or a PDF.",
 	"bot.file.heic":         "This is a HEIC file. It will be archived as is, but WhatsApp may not preview it. Sending it as a normal photo avoids that.",
 	"bot.file.unknown_size": "unknown size",
+	"bot.file.more":         "           %s (%s)\n",
+	"bot.file.set":          "%s (%d files)",
 
 	"bot.store_failed": "I could not store this receipt, so the buttons would not survive a restart. Send it again.",
 

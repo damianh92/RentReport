@@ -48,6 +48,8 @@ Comandos:
 	"bot.file.unsupported":  "No puedo archivar este archivo: el formato %s no está soportado.\n\nMandá una foto, un archivo de imagen o un PDF.",
 	"bot.file.heic":         "Es un archivo HEIC. Lo voy a archivar tal cual, pero WhatsApp puede no mostrar la vista previa. Mandarlo como foto normal evita eso.",
 	"bot.file.unknown_size": "tamaño desconocido",
+	"bot.file.more":         "           %s (%s)\n",
+	"bot.file.set":          "%s (%d archivos)",
 
 	"bot.store_failed": "No pude guardar este comprobante, así que los botones no sobrevivirían a un reinicio. Mandalo de nuevo.",
 

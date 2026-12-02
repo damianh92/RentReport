@@ -28,6 +28,9 @@ type Message struct {
 	Caption   string      `json:"caption"`
 	Photo     []PhotoSize `json:"photo"`
 	Document  *Document   `json:"document"`
+	// MediaGroupID is shared by the messages of an album: several photos or
+	// files sent together arrive as one message each, tied by this ID.
+	MediaGroupID string `json:"media_group_id"`
 }
 
 // LargestPhoto returns the highest resolution rendition of a photo message,

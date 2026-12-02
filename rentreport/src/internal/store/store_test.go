@@ -1,7 +1,9 @@
 package store
 
 import (
+	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -29,10 +31,12 @@ func TestPendingRoundTripsThroughDisk(t *testing.T) {
 	s, path := newStore(t)
 
 	pending := Pending{
-		ID:        "abc123",
-		ChatID:    -100,
-		FileID:    "file-1",
-		FileName:  "2026-09 - Rent.pdf",
+		ID:     "abc123",
+		ChatID: -100,
+		Files: []PendingFile{
+			{FileID: "file-1", FileName: "2026-09 - Rent (1).jpg"},
+			{FileID: "file-2", FileName: "2026-09 - Rent (2).jpg"},
+		},
 		Period:    "2026-09",
 		CreatedAt: time.Now().UTC().Truncate(time.Second),
 	}
@@ -51,8 +55,44 @@ func TestPendingRoundTripsThroughDisk(t *testing.T) {
 	if !found {
 		t.Fatal("pending confirmation did not survive a reopen")
 	}
-	if got.Period != "2026-09" || got.FileName != pending.FileName {
+	if got.Period != "2026-09" || !reflect.DeepEqual(got.Files, pending.Files) {
 		t.Errorf("pending = %+v, want %+v", got, pending)
+	}
+}
+
+// TestAConfirmationFromBeforeAlbumsStillWorks reads a state file written by
+// the version that stored one file per confirmation. Its buttons are still on
+// screen after the update, so the file must not get lost.
+func TestAConfirmationFromBeforeAlbumsStillWorks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	legacy := `{"pending": {"abc123": {
+		"id": "abc123", "chat_id": -100, "prompt_message_id": 9,
+		"file_id": "file-1", "file_name": "2026-09 - Rent.jpg",
+		"mime_type": "image/jpeg", "kind": "image", "size": 2048,
+		"period": "2026-09", "created_at": "2026-09-05T10:00:00Z"}}}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("opening a legacy state file: %v", err)
+	}
+	got, found := s.Pending("abc123")
+	if !found {
+		t.Fatal("the legacy confirmation was not read")
+	}
+	want := []PendingFile{{FileID: "file-1", FileName: "2026-09 - Rent.jpg", MIMEType: "image/jpeg", Kind: "image", Size: 2048}}
+	if !reflect.DeepEqual(got.Files, want) || got.PromptMsgID != 9 || got.Period != "2026-09" {
+		t.Errorf("pending = %+v, want its single file %+v", got, want)
+	}
+}
+
+func TestALegacyReceiptHasOnePart(t *testing.T) {
+	receipt := Receipt{FileName: "2026-09 - Rent.pdf", DriveFileID: "id-1", Size: 10}
+	parts := receipt.Parts()
+	if len(parts) != 1 || parts[0].DriveFileID != "id-1" || parts[0].FileName != receipt.FileName {
+		t.Errorf("parts = %+v, want the top level file", parts)
 	}
 }
 

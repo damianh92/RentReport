@@ -18,7 +18,6 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -158,49 +157,65 @@ func (s *Service) ResetCache() {
 	}
 }
 
-// Archive uploads a receipt to <root folder>/<year>/<file name>. Re-archiving
-// a period replaces the previous file instead of piling up duplicates.
-func (s *Service) Archive(ctx context.Context, rentPeriod string, attachment bot.Attachment) (bot.ArchiveResult, error) {
+// Archive uploads the files of a receipt to <root folder>/<year>/. Archiving
+// a period again replaces its files instead of piling up duplicates.
+func (s *Service) Archive(ctx context.Context, set bot.ArchiveSet) ([]bot.ArchiveResult, error) {
 	if !s.Available() {
-		return bot.ArchiveResult{}, &lang.Error{Ref: s.Reason()}
+		return nil, &lang.Error{Ref: s.Reason()}
 	}
 
-	year := rentPeriod
+	year := set.Period
 	if index := strings.Index(year, "-"); index > 0 {
 		year = year[:index]
 	}
 
 	folderID, _, err := s.EnsureFolder(ctx, year)
 	if err != nil {
-		return bot.ArchiveResult{}, err
+		return nil, err
 	}
 
+	results := make([]bot.ArchiveResult, 0, len(set.Attachments))
+	keep := map[string]bool{}
+	for _, attachment := range set.Attachments {
+		file, err := s.store(ctx, folderID, attachment)
+		if err != nil {
+			return nil, err
+		}
+		keep[file.ID] = true
+		results = append(results, bot.ArchiveResult{FileID: file.ID, URL: file.WebViewLink})
+	}
+
+	// A receipt sent again in another format, or with fewer pages, leaves
+	// files behind under the same period. Trashing them keeps the folder
+	// honest, and trashed files can still be restored from Drive.
+	s.trashSupersededFiles(ctx, folderID, set.BaseName, keep)
+
+	return results, nil
+}
+
+// store uploads one file, replacing the content of a file that already has
+// its name.
+func (s *Service) store(ctx context.Context, folderID string, attachment bot.Attachment) (*fileResource, error) {
 	existing, err := s.findFile(ctx, folderID, attachment.FileName)
 	if err != nil {
-		return bot.ArchiveResult{}, err
+		return nil, err
 	}
 
-	var file *fileResource
 	if existing != nil {
-		file, err = s.updateContent(ctx, existing.ID, attachment)
+		file, err := s.updateContent(ctx, existing.ID, attachment)
 		if err != nil {
-			return bot.ArchiveResult{}, err
+			return nil, err
 		}
 		s.log.Info("replaced the receipt already in drive", "file_id", file.ID, "name", attachment.FileName)
-	} else {
-		file, err = s.createFile(ctx, folderID, attachment)
-		if err != nil {
-			return bot.ArchiveResult{}, err
-		}
-		s.log.Info("uploaded the receipt to drive", "file_id", file.ID, "name", attachment.FileName)
+		return file, nil
 	}
 
-	// A receipt re-sent in another format leaves a file behind under the same
-	// period. Trashing it keeps the folder honest, and trashed files can still
-	// be restored from Drive.
-	s.trashSupersededFiles(ctx, folderID, attachment.FileName, file.ID)
-
-	return bot.ArchiveResult{FileID: file.ID, URL: file.WebViewLink}, nil
+	file, err := s.createFile(ctx, folderID, attachment)
+	if err != nil {
+		return nil, err
+	}
+	s.log.Info("uploaded the receipt to drive", "file_id", file.ID, "name", attachment.FileName)
+	return file, nil
 }
 
 // Fetch downloads a receipt that was archived earlier. It is what /resend
@@ -448,11 +463,11 @@ func (s *Service) updateContent(ctx context.Context, fileID string, attachment b
 	return &updated, nil
 }
 
-// trashSupersededFiles moves aside earlier receipts of the same period that
-// were uploaded under a different extension. Failures are logged and ignored:
-// the receipt is already archived, tidying up is a bonus.
-func (s *Service) trashSupersededFiles(ctx context.Context, folderID, fileName, keepID string) {
-	base := strings.TrimSuffix(fileName, filepath.Ext(fileName))
+// trashSupersededFiles moves aside earlier receipt files of the same period
+// that the latest receipt did not write: another extension, or a page that
+// the new receipt no longer has. Failures are logged and ignored: the receipt
+// is already archived, tidying up is a bonus.
+func (s *Service) trashSupersededFiles(ctx context.Context, folderID, base string, keep map[string]bool) {
 	if base == "" {
 		return
 	}
@@ -474,7 +489,7 @@ func (s *Service) trashSupersededFiles(ctx context.Context, folderID, fileName, 
 	}
 
 	for _, file := range list.Files {
-		if file.ID == keepID || file.MIMEType == folderMIME {
+		if keep[file.ID] || file.MIMEType == folderMIME {
 			continue
 		}
 		payload := []byte(`{"trashed":true}`)

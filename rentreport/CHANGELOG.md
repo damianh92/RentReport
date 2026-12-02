@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.0
+
+A receipt can be more than one photo.
+
+- Photos or files sent together as an album are one receipt: one
+  confirmation, archived and forwarded as a whole. Each file is named after
+  the template with its page number, `2026-09 - Rent (1).jpg`,
+  `2026-09 - Rent (2).jpg`, and WhatsApp gets them in the order they were sent,
+  with the caption on the first. A single photo keeps the plain name.
+- Fixed: an album used to open one confirmation per photo, all under the same
+  file name, so confirming them left only the last photo in Drive.
+- Sending a period again replaces all of its files. Pages the new receipt no
+  longer has go to the Drive trash, like a receipt resent in another format.
+- `/resend` and `/last` cover every file of the receipt.
+- A file in an album that cannot be archived, such as a text file next to a
+  PDF, is turned down on its own; the rest of the album goes through.
+
 ## 0.7.0
 
 The WhatsApp session looks after itself, and tells you when it cannot.

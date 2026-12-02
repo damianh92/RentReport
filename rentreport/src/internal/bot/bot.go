@@ -23,6 +23,11 @@ const (
 	// failure, so a network outage does not turn into a hot loop.
 	initialBackoff = time.Second
 	maxBackoff     = time.Minute
+	// albumWait is how long polling waits for the rest of an album before
+	// treating the photos collected so far as the whole receipt. Telegram
+	// sends an album as one message per photo, all at once, so a quiet poll
+	// this long means nothing else is coming.
+	albumWait = 2 * time.Second
 )
 
 // Bot polls Telegram and runs the receipt pipeline.
@@ -44,6 +49,17 @@ type Bot struct {
 	// announcedChats remembers which chats were already told their ID, so an
 	// unconfigured bot does not answer every single message.
 	announcedChats map[int64]bool
+	// albums holds the photos of an album until the album is complete, keyed
+	// by its media group ID.
+	albums map[string]*album
+}
+
+// album is a set of photos or files sent together, still being collected.
+type album struct {
+	messages []*telegram.Message
+	// fresh is set when the last poll brought a message of the album, which
+	// means more of it may still be on the way.
+	fresh bool
 }
 
 // Options configures a Bot.
@@ -79,6 +95,7 @@ func New(opts Options) *Bot {
 		onChange:  opts.OnChange,
 
 		announcedChats: map[int64]bool{},
+		albums:         map[string]*album{},
 	}
 	if b.archiver == nil {
 		b.archiver = UnwiredArchiver{}
@@ -142,7 +159,11 @@ func (b *Bot) Run(ctx context.Context) error {
 			return nil
 		}
 
-		updates, err := b.client.GetUpdates(ctx, b.offset)
+		wait := time.Duration(0)
+		if len(b.albums) > 0 {
+			wait = albumWait
+		}
+		updates, err := b.poll(ctx, wait)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -163,11 +184,57 @@ func (b *Bot) Run(ctx context.Context) error {
 			b.handleUpdate(ctx, update)
 			b.advanceOffset(update.UpdateID)
 		}
+		b.settleAlbums(ctx)
 
 		if b.now().Sub(b.lastPrune) >= pruneInterval {
 			b.prune()
 		}
 	}
+}
+
+// poll fetches the next updates. A zero wait long polls; anything else is the
+// short wait used while an album is still being collected.
+func (b *Bot) poll(ctx context.Context, wait time.Duration) ([]telegram.Update, error) {
+	if wait == 0 {
+		return b.client.GetUpdates(ctx, b.offset)
+	}
+	return b.client.GetUpdatesWithin(ctx, b.offset, wait)
+}
+
+// collect keeps a photo of an album until the rest of the album arrives.
+func (b *Bot) collect(msg *telegram.Message) {
+	pending, ok := b.albums[msg.MediaGroupID]
+	if !ok {
+		pending = &album{}
+		b.albums[msg.MediaGroupID] = pending
+	}
+	pending.messages = append(pending.messages, msg)
+	pending.fresh = true
+}
+
+// settleAlbums turns every album the last poll added nothing to into one
+// receipt. It runs after each poll, so an album that arrived in one go waits
+// for exactly one more, short, poll.
+func (b *Bot) settleAlbums(ctx context.Context) {
+	for id, pending := range b.albums {
+		if pending.fresh {
+			pending.fresh = false
+			continue
+		}
+		delete(b.albums, id)
+		b.settleAlbum(ctx, id, pending.messages)
+	}
+}
+
+// settleAlbum hands a complete album to the receipt flow. Like a single
+// update, a panic in it must not take the polling loop down.
+func (b *Bot) settleAlbum(ctx context.Context, id string, messages []*telegram.Message) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			b.log.Error("album handler panicked", "panic", recovered, "media_group_id", id)
+		}
+	}()
+	b.handleReceipt(ctx, messages)
 }
 
 // resumeOffset continues from the persisted offset. On a first run it skips

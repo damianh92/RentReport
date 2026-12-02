@@ -29,6 +29,10 @@ type fakeTelegram struct {
 	messages  int64
 	fileData  []byte
 	downloads int
+	// files serves distinct bytes per file ID; anything else gets fileData.
+	files map[string][]byte
+	// batches are handed out by getUpdates in order, one per call.
+	batches [][]telegram.Update
 }
 
 func newFakeTelegram(fileData []byte) *fakeTelegram {
@@ -41,8 +45,12 @@ func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(path, "file/") {
 		f.mu.Lock()
 		f.downloads++
+		data, ok := f.files[filepath.Base(path)]
 		f.mu.Unlock()
-		w.Write(f.fileData)
+		if !ok {
+			data = f.fileData
+		}
+		w.Write(data)
 		return
 	}
 
@@ -55,6 +63,10 @@ func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.calls[method] = append(f.calls[method], payload)
 	f.messages++
 	messageID := f.messages
+	var batch []telegram.Update
+	if method == "getUpdates" && len(f.batches) > 0 {
+		batch, f.batches = f.batches[0], f.batches[1:]
+	}
 	f.mu.Unlock()
 
 	var result any = true
@@ -64,9 +76,13 @@ func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "sendMessage":
 		result = telegram.Message{MessageID: messageID, Chat: telegram.Chat{ID: testChatID, Type: "supergroup"}}
 	case "getFile":
-		result = telegram.File{FileID: "file-1", FilePath: "documents/file_1.bin", FileSize: int64(len(f.fileData))}
+		fileID, _ := payload["file_id"].(string)
+		result = telegram.File{FileID: fileID, FilePath: "documents/" + fileID, FileSize: int64(len(f.fileData))}
 	case "getUpdates":
-		result = []telegram.Update{}
+		if batch == nil {
+			batch = []telegram.Update{}
+		}
+		result = batch
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -228,8 +244,8 @@ func TestReceiptFlow(t *testing.T) {
 		t.Errorf("pending period = %s, want 2026-09", pending.Period)
 	}
 	// The largest rendition of the photo must be the one archived.
-	if pending.FileID != "large" {
-		t.Errorf("pending file ID = %s, want the largest photo", pending.FileID)
+	if pending.Files[0].FileID != "large" {
+		t.Errorf("pending file ID = %s, want the largest photo", pending.Files[0].FileID)
 	}
 
 	// The user moves the period one month forward.
@@ -242,8 +258,8 @@ func TestReceiptFlow(t *testing.T) {
 	if shifted.Period != "2026-10" {
 		t.Errorf("shifted period = %s, want 2026-10", shifted.Period)
 	}
-	if shifted.FileName != "2026-10 - Rent.jpg" {
-		t.Errorf("shifted file name = %s, want 2026-10 - Rent.jpg", shifted.FileName)
+	if shifted.Files[0].FileName != "2026-10 - Rent.jpg" {
+		t.Errorf("shifted file name = %s, want 2026-10 - Rent.jpg", shifted.Files[0].FileName)
 	}
 
 	edited := text(t, fake.lastCall(t, "editMessageText"))
@@ -362,8 +378,8 @@ func TestPeriodCommandOverridesPendingReceipt(t *testing.T) {
 	if pending.Period != "2026-07" {
 		t.Errorf("period = %s, want 2026-07", pending.Period)
 	}
-	if pending.FileName != "2026-07 - Rent.jpg" {
-		t.Errorf("file name = %s, want 2026-07 - Rent.jpg", pending.FileName)
+	if pending.Files[0].FileName != "2026-07 - Rent.jpg" {
+		t.Errorf("file name = %s, want 2026-07 - Rent.jpg", pending.Files[0].FileName)
 	}
 }
 
@@ -425,11 +441,11 @@ func TestPDFIsAcceptedAsDocument(t *testing.T) {
 	if !found {
 		t.Fatal("the PDF was not accepted")
 	}
-	if pending.Kind != string(KindPDF) {
-		t.Errorf("kind = %s, want %s", pending.Kind, KindPDF)
+	if pending.Files[0].Kind != string(KindPDF) {
+		t.Errorf("kind = %s, want %s", pending.Files[0].Kind, KindPDF)
 	}
-	if pending.FileName != "2026-09 - Rent.pdf" {
-		t.Errorf("file name = %s, want 2026-09 - Rent.pdf", pending.FileName)
+	if pending.Files[0].FileName != "2026-09 - Rent.pdf" {
+		t.Errorf("file name = %s, want 2026-09 - Rent.pdf", pending.Files[0].FileName)
 	}
 }
 

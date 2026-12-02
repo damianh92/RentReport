@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -44,7 +45,13 @@ func (b *Bot) handleMessage(ctx context.Context, msg *telegram.Message) {
 	case strings.HasPrefix(strings.TrimSpace(msg.Text), "/"):
 		b.handleCommand(ctx, msg)
 	case msg.Document != nil || len(msg.Photo) > 0:
-		b.handleReceipt(ctx, msg)
+		// The photos of an album arrive one message each; they are one
+		// receipt, so they wait for each other.
+		if msg.MediaGroupID != "" {
+			b.collect(msg)
+			return
+		}
+		b.handleReceipt(ctx, []*telegram.Message{msg})
 	}
 }
 
@@ -115,15 +122,42 @@ func (b *Bot) handleCommand(ctx context.Context, msg *telegram.Message) {
 	}
 }
 
-// handleReceipt turns an incoming photo or document into a pending
-// confirmation. Nothing leaves the device until the user presses Confirm.
-func (b *Bot) handleReceipt(ctx context.Context, msg *telegram.Message) {
-	src, rejected, err := classify(msg)
-	if err != nil {
-		if errors.Is(err, errNoAttachment) {
-			return
+// handleReceipt turns incoming photos or documents into one pending
+// confirmation: a single message, or every message of an album. Nothing
+// leaves the device until the user presses Confirm.
+func (b *Bot) handleReceipt(ctx context.Context, messages []*telegram.Message) {
+	sort.Slice(messages, func(i, j int) bool { return messages[i].MessageID < messages[j].MessageID })
+
+	var (
+		files   []store.PendingFile
+		first   *telegram.Message
+		warning lang.Ref
+	)
+	for _, msg := range messages {
+		src, rejected, err := classify(msg)
+		if err != nil {
+			// A file that cannot be archived is turned down on its own; the
+			// rest of the album still goes through.
+			if !errors.Is(err, errNoAttachment) {
+				b.reply(ctx, msg, b.t.Render(rejected))
+			}
+			continue
 		}
-		b.reply(ctx, msg, b.t.Render(rejected))
+		if first == nil {
+			first = msg
+		}
+		if warning.IsZero() {
+			warning = src.Warning
+		}
+		files = append(files, store.PendingFile{
+			FileID:   src.FileID,
+			FileName: extensionFor(src),
+			MIMEType: src.MIMEType,
+			Kind:     string(src.Kind),
+			Size:     src.Size,
+		})
+	}
+	if first == nil {
 		return
 	}
 
@@ -131,22 +165,18 @@ func (b *Bot) handleReceipt(ctx context.Context, msg *telegram.Message) {
 
 	pending := store.Pending{
 		ID:          newID(),
-		ChatID:      msg.Chat.ID,
-		SourceMsgID: msg.MessageID,
-		FileID:      src.FileID,
-		FileName:    b.archiveName(current, extensionFor(src)),
-		MIMEType:    src.MIMEType,
-		Kind:        string(src.Kind),
-		Size:        src.Size,
-		Period:      current.String(),
-		RequestedBy: msg.From.Name(),
+		ChatID:      first.Chat.ID,
+		SourceMsgID: first.MessageID,
+		Files:       files,
+		RequestedBy: first.From.Name(),
 		CreatedAt:   b.now(),
 	}
+	b.setPeriod(&pending, current)
 
 	sent, err := b.client.SendMessage(ctx, telegram.SendMessageParams{
-		ChatID:           msg.Chat.ID,
-		Text:             b.promptText(pending, src.Warning),
-		ReplyToMessageID: msg.MessageID,
+		ChatID:           first.Chat.ID,
+		Text:             b.promptText(pending, warning),
+		ReplyToMessageID: first.MessageID,
 		Keyboard:         keyboardFor(b.t, pending.ID),
 	})
 	if err != nil {
@@ -163,7 +193,7 @@ func (b *Bot) handleReceipt(ctx context.Context, msg *telegram.Message) {
 
 	b.changed()
 	b.log.Info("receipt awaiting confirmation",
-		"id", pending.ID, "period", pending.Period, "kind", pending.Kind, "size", pending.Size)
+		"id", pending.ID, "period", pending.Period, "files", len(pending.Files), "size", pending.Size())
 }
 
 func (b *Bot) handleCallback(ctx context.Context, query *telegram.CallbackQuery) {
@@ -221,8 +251,7 @@ func (b *Bot) shiftPeriod(ctx context.Context, query *telegram.CallbackQuery, pe
 // applyPeriod rewrites the period of a pending receipt and refreshes the
 // confirmation prompt.
 func (b *Bot) applyPeriod(ctx context.Context, pending store.Pending, target period.Period) {
-	pending.Period = target.String()
-	pending.FileName = b.archiveName(target, filepath.Ext(pending.FileName))
+	b.setPeriod(&pending, target)
 
 	if err := b.store.PutPending(pending); err != nil {
 		b.log.Error("updating the pending confirmation failed", "error", err)
@@ -244,7 +273,7 @@ func (b *Bot) confirm(ctx context.Context, query *telegram.CallbackQuery, pendin
 		b.log.Warn("clearing the pending confirmation failed", "error", err)
 	}
 
-	b.editPrompt(ctx, pending, b.t.T("bot.working.prompt", pending.FileName))
+	b.editPrompt(ctx, pending, b.t.T("bot.working.prompt", b.filesLabel(pending.Period, fileNames(pending.Files))))
 	b.process(ctx, pending)
 }
 
@@ -265,59 +294,77 @@ func (b *Bot) process(ctx context.Context, pending store.Pending) {
 
 	log := b.log.With("id", pending.ID, "period", pending.Period)
 
-	data, err := b.client.Download(ctx, pending.FileID)
-	if err != nil {
-		log.Error("downloading the receipt failed", "error", err)
-		b.editPrompt(ctx, pending, b.t.T("bot.process.download_failed", err.Error()))
-		return
-	}
-	log.Info("receipt downloaded", "bytes", len(data), "file_name", pending.FileName)
+	attachments := make([]Attachment, 0, len(pending.Files))
+	var total int64
+	for _, file := range pending.Files {
+		data, err := b.client.Download(ctx, file.FileID)
+		if err != nil {
+			log.Error("downloading the receipt failed", "error", err, "file_name", file.FileName)
+			b.editPrompt(ctx, pending, b.t.T("bot.process.download_failed", err.Error()))
+			return
+		}
+		log.Info("receipt downloaded", "bytes", len(data), "file_name", file.FileName)
 
-	attachment := Attachment{
-		Kind:     Kind(pending.Kind),
-		FileName: pending.FileName,
-		MIMEType: pending.MIMEType,
-		Data:     data,
+		total += int64(len(data))
+		attachments = append(attachments, Attachment{
+			Kind:     Kind(file.Kind),
+			FileName: file.FileName,
+			MIMEType: file.MIMEType,
+			Data:     data,
+		})
 	}
+	label := b.filesLabel(pending.Period, fileNames(pending.Files))
 
 	if !b.archiver.Available() {
 		b.editPrompt(ctx, pending, b.t.T("bot.process.not_archived",
-			attachment.FileName, humanSize(b.t, int64(len(data))),
+			label, humanSize(b.t, total),
 			b.t.Render(reasonFor(b.archiver, "stage.drive.unavailable"))))
 		return
 	}
 
-	result, err := b.archiver.Archive(ctx, pending.Period, attachment)
+	results, err := b.archiver.Archive(ctx, ArchiveSet{
+		Period:      pending.Period,
+		BaseName:    b.baseName(pending.Period),
+		Attachments: attachments,
+	})
+	if err == nil && len(results) != len(attachments) {
+		err = fmt.Errorf("drive returned %d results for %d files", len(results), len(attachments))
+	}
 	if err != nil {
 		log.Error("archiving the receipt failed", "error", err)
 		b.editPrompt(ctx, pending, b.t.T("bot.process.upload_failed", b.t.ErrorText(err)))
 		return
 	}
-	log.Info("receipt archived", "drive_file_id", result.FileID)
+	log.Info("receipt archived", "drive_file_ids", archivedIDs(results))
 
 	receipt := store.Receipt{
-		Period:      pending.Period,
-		FileName:    attachment.FileName,
-		MIMEType:    attachment.MIMEType,
-		Size:        int64(len(data)),
-		DriveFileID: result.FileID,
-		DriveURL:    result.URL,
-		ArchivedAt:  b.now(),
-		Status:      store.StatusArchived,
+		Period:     pending.Period,
+		ArchivedAt: b.now(),
+		Status:     store.StatusArchived,
 	}
+	for i, attachment := range attachments {
+		receipt.Files = append(receipt.Files, store.ReceiptFile{
+			FileName:    attachment.FileName,
+			MIMEType:    attachment.MIMEType,
+			Size:        int64(len(attachment.Data)),
+			DriveFileID: results[i].FileID,
+			DriveURL:    results[i].URL,
+		})
+	}
+	summarize(&receipt)
 	if err := b.store.AddReceipt(receipt); err != nil {
 		log.Warn("recording the receipt failed", "error", err)
 	}
+	links := driveLinks(receipt.Files)
 
 	if !b.messenger.Available() {
 		b.editPrompt(ctx, pending, b.t.T("bot.process.not_forwarded",
-			attachment.FileName, result.URL,
+			label, links,
 			b.t.Render(reasonFor(b.messenger, "stage.whatsapp.unavailable"))))
 		return
 	}
 
-	caption := b.captionFor(pending.Period)
-	if err := b.messenger.Send(ctx, b.cfg.WhatsAppRecipient, caption, attachment); err != nil {
+	if err := b.deliver(ctx, pending.Period, attachments); err != nil {
 		log.Error("WhatsApp delivery failed", "error", err)
 
 		receipt.Error = err.Error()
@@ -326,7 +373,7 @@ func (b *Bot) process(ctx context.Context, pending store.Pending) {
 		}
 
 		b.editPrompt(ctx, pending, b.t.T("bot.process.delivery_failed",
-			attachment.FileName, result.URL, b.t.ErrorText(err)))
+			label, links, b.t.ErrorText(err)))
 		return
 	}
 
@@ -339,10 +386,28 @@ func (b *Bot) process(ctx context.Context, pending store.Pending) {
 	log.Info("receipt delivered", "recipient", b.cfg.WhatsAppRecipient)
 
 	b.editPrompt(ctx, pending, b.t.T("bot.process.done",
-		attachment.FileName,
+		label,
 		b.cfg.WhatsAppRecipient,
 		delivered.In(b.cfg.Location()).Format("15:04"),
-		result.URL))
+		links))
+}
+
+// deliver sends the files of a receipt over WhatsApp, in order. Only the first
+// carries the caption, so the landlord reads it once above the photos.
+func (b *Bot) deliver(ctx context.Context, rawPeriod string, attachments []Attachment) error {
+	caption := b.captionFor(rawPeriod)
+	for i, attachment := range attachments {
+		if i > 0 {
+			caption = ""
+		}
+		if err := b.messenger.Send(ctx, b.cfg.WhatsAppRecipient, caption, attachment); err != nil {
+			if len(attachments) > 1 {
+				return fmt.Errorf("file %d of %d: %w", i+1, len(attachments), err)
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -400,29 +465,33 @@ func (b *Bot) commandResend(ctx context.Context, msg *telegram.Message, args []s
 		b.reply(ctx, msg, b.t.Render(reasonFor(b.messenger, "stage.whatsapp.unavailable")))
 		return
 	}
+	parts := receipt.Parts()
 	fetcher, ok := b.archiver.(Fetcher)
-	if !ok || receipt.DriveFileID == "" {
+	if !ok || !allInDrive(parts) {
 		b.reply(ctx, msg, b.t.T("bot.resend.not_in_drive"))
 		return
 	}
 
-	b.reply(ctx, msg, b.t.T("bot.resend.reading", receipt.FileName))
+	label := b.filesLabel(receipt.Period, partNames(parts))
+	b.reply(ctx, msg, b.t.T("bot.resend.reading", label))
 
-	data, err := fetcher.Fetch(ctx, receipt.DriveFileID)
-	if err != nil {
-		b.log.Error("reading the receipt back from drive failed", "error", err, "period", receipt.Period)
-		b.reply(ctx, msg, b.t.T("bot.resend.read_failed", b.t.ErrorText(err)))
-		return
+	attachments := make([]Attachment, 0, len(parts))
+	for _, part := range parts {
+		data, err := fetcher.Fetch(ctx, part.DriveFileID)
+		if err != nil {
+			b.log.Error("reading the receipt back from drive failed", "error", err, "period", receipt.Period)
+			b.reply(ctx, msg, b.t.T("bot.resend.read_failed", b.t.ErrorText(err)))
+			return
+		}
+		attachments = append(attachments, Attachment{
+			Kind:     kindOf(part.MIMEType),
+			FileName: part.FileName,
+			MIMEType: part.MIMEType,
+			Data:     data,
+		})
 	}
 
-	attachment := Attachment{
-		Kind:     kindOf(receipt.MIMEType),
-		FileName: receipt.FileName,
-		MIMEType: receipt.MIMEType,
-		Data:     data,
-	}
-
-	if err := b.messenger.Send(ctx, b.cfg.WhatsAppRecipient, b.captionFor(receipt.Period), attachment); err != nil {
+	if err := b.deliver(ctx, receipt.Period, attachments); err != nil {
 		b.log.Error("resending the receipt failed", "error", err, "period", receipt.Period)
 
 		receipt.Error = err.Error()
@@ -442,7 +511,7 @@ func (b *Bot) commandResend(ctx context.Context, msg *telegram.Message, args []s
 	}
 	b.log.Info("receipt resent", "period", receipt.Period, "recipient", b.cfg.WhatsAppRecipient)
 
-	b.reply(ctx, msg, b.t.T("bot.resend.sent", receipt.FileName, b.cfg.WhatsAppRecipient))
+	b.reply(ctx, msg, b.t.T("bot.resend.sent", label, b.cfg.WhatsAppRecipient))
 }
 
 // receiptToResend picks the receipt /resend refers to: the one of the period
@@ -552,16 +621,21 @@ func (b *Bot) lastReceiptText() string {
 
 	var sb strings.Builder
 	sb.WriteString(b.t.T("bot.last.period", label, receipt.Period))
-	sb.WriteString(b.t.T("bot.last.file", receipt.FileName, humanSize(b.t, receipt.Size)))
+	parts := receipt.Parts()
+	for i, part := range parts {
+		key := "bot.last.file"
+		if i > 0 {
+			key = "bot.file.more"
+		}
+		sb.WriteString(b.t.T(key, part.FileName, humanSize(b.t, part.Size)))
+	}
 	sb.WriteString(b.t.T("bot.last.archived", receipt.ArchivedAt.In(b.cfg.Location()).Format("2006-01-02 15:04")))
 	if receipt.DeliveredAt != nil {
 		sb.WriteString(b.t.T("bot.last.delivered", receipt.DeliveredAt.In(b.cfg.Location()).Format("2006-01-02 15:04")))
 	} else {
 		sb.WriteString(b.t.T("bot.last.not_delivered"))
 	}
-	if receipt.DriveURL != "" {
-		sb.WriteString(receipt.DriveURL)
-	}
+	sb.WriteString(driveLinks(parts))
 	if receipt.Error != "" {
 		sb.WriteString(b.t.T("bot.last.error", receipt.Error))
 	}
@@ -572,9 +646,107 @@ func (b *Bot) lastReceiptText() string {
 // Helpers
 // ---------------------------------------------------------------------------
 
-// archiveName renders the file name a receipt is stored under.
-func (b *Bot) archiveName(p period.Period, extension string) string {
-	return p.Format(b.cfg.FilenameTemplate, b.cfg.Locale) + extension
+// setPeriod moves a pending receipt to a period and names its files after
+// it. A single file is named after the template; the files of an album also
+// carry their page number, so they do not overwrite each other in Drive.
+func (b *Bot) setPeriod(pending *store.Pending, target period.Period) {
+	pending.Period = target.String()
+
+	base := target.Format(b.cfg.FilenameTemplate, b.cfg.Locale)
+	for i := range pending.Files {
+		extension := filepath.Ext(pending.Files[i].FileName)
+		if len(pending.Files) == 1 {
+			pending.Files[i].FileName = base + extension
+			continue
+		}
+		pending.Files[i].FileName = fmt.Sprintf("%s (%d)%s", base, i+1, extension)
+	}
+}
+
+// baseName renders the name the files of a period share, without extension
+// or page number. Empty when the period does not parse.
+func (b *Bot) baseName(rawPeriod string) string {
+	parsed, err := period.Parse(rawPeriod)
+	if err != nil {
+		return ""
+	}
+	return parsed.Format(b.cfg.FilenameTemplate, b.cfg.Locale)
+}
+
+// filesLabel names the files of a receipt in a sentence: the file name when
+// there is one, the shared name and the count when there are several.
+func (b *Bot) filesLabel(rawPeriod string, names []string) string {
+	if len(names) == 1 {
+		return names[0]
+	}
+	base := b.baseName(rawPeriod)
+	if base == "" {
+		return strings.Join(names, ", ")
+	}
+	return b.t.T("bot.file.set", base, len(names))
+}
+
+func fileNames(files []store.PendingFile) []string {
+	names := make([]string, len(files))
+	for i, file := range files {
+		names[i] = file.FileName
+	}
+	return names
+}
+
+func partNames(parts []store.ReceiptFile) []string {
+	names := make([]string, len(parts))
+	for i, part := range parts {
+		names[i] = part.FileName
+	}
+	return names
+}
+
+// allInDrive reports whether every file of a receipt can be read back.
+func allInDrive(parts []store.ReceiptFile) bool {
+	for _, part := range parts {
+		if part.DriveFileID == "" {
+			return false
+		}
+	}
+	return len(parts) > 0
+}
+
+// driveLinks lists the Drive links of a receipt, one per line.
+func driveLinks(parts []store.ReceiptFile) string {
+	links := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part.DriveURL != "" {
+			links = append(links, part.DriveURL)
+		}
+	}
+	return strings.Join(links, "\n")
+}
+
+func archivedIDs(results []ArchiveResult) []string {
+	ids := make([]string, len(results))
+	for i, result := range results {
+		ids[i] = result.FileID
+	}
+	return ids
+}
+
+// summarize fills the top level fields of a receipt from its files: the first
+// file, which is what the panel and Home Assistant link to, and the combined
+// size.
+func summarize(receipt *store.Receipt) {
+	if len(receipt.Files) == 0 {
+		return
+	}
+	first := receipt.Files[0]
+	receipt.FileName = first.FileName
+	receipt.MIMEType = first.MIMEType
+	receipt.DriveFileID = first.DriveFileID
+	receipt.DriveURL = first.DriveURL
+	receipt.Size = 0
+	for _, file := range receipt.Files {
+		receipt.Size += file.Size
+	}
 }
 
 // captionFor renders the WhatsApp caption of a period.
@@ -596,7 +768,13 @@ func (b *Bot) promptText(pending store.Pending, warning lang.Ref) string {
 
 	var sb strings.Builder
 	sb.WriteString(b.t.T("bot.prompt.title", label))
-	sb.WriteString(b.t.T("bot.prompt.file", pending.FileName, humanSize(b.t, pending.Size)))
+	for i, file := range pending.Files {
+		key := "bot.prompt.file"
+		if i > 0 {
+			key = "bot.file.more"
+		}
+		sb.WriteString(b.t.T(key, file.FileName, humanSize(b.t, file.Size)))
+	}
 	sb.WriteString(b.t.T("bot.prompt.drive", b.cfg.DriveFolderName, year))
 	sb.WriteString(b.t.T("bot.prompt.whatsapp", b.cfg.WhatsAppRecipient))
 	if pending.RequestedBy != "" {

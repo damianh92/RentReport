@@ -25,6 +25,7 @@ type fakeArchiver struct {
 	err       error
 	fetchErr  error
 	archived  []Attachment
+	sets      []ArchiveSet
 	files     map[string][]byte
 }
 
@@ -41,19 +42,23 @@ func (f *fakeArchiver) Reason() lang.Ref {
 	return lang.Msg("stage.drive.not_authorized")
 }
 
-func (f *fakeArchiver) Archive(_ context.Context, _ string, attachment Attachment) (ArchiveResult, error) {
+func (f *fakeArchiver) Archive(_ context.Context, set ArchiveSet) ([]ArchiveResult, error) {
 	if f.err != nil {
-		return ArchiveResult{}, f.err
+		return nil, f.err
 	}
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	id := "drive-" + attachment.FileName
-	f.archived = append(f.archived, attachment)
-	f.files[id] = attachment.Data
-
-	return ArchiveResult{FileID: id, URL: "https://drive.example/" + id}, nil
+	f.sets = append(f.sets, set)
+	results := make([]ArchiveResult, 0, len(set.Attachments))
+	for _, attachment := range set.Attachments {
+		id := "drive-" + attachment.FileName
+		f.archived = append(f.archived, attachment)
+		f.files[id] = attachment.Data
+		results = append(results, ArchiveResult{FileID: id, URL: "https://drive.example/" + id})
+	}
+	return results, nil
 }
 
 func (f *fakeArchiver) Fetch(_ context.Context, fileID string) ([]byte, error) {

@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -369,6 +370,19 @@ func (m *memoryCache) ForgetFolders() error {
 	return nil
 }
 
+// archiveOne archives a receipt made of a single file, named after it.
+func archiveOne(service *Service, period string, attachment bot.Attachment) (bot.ArchiveResult, error) {
+	results, err := service.Archive(context.Background(), bot.ArchiveSet{
+		Period:      period,
+		BaseName:    strings.TrimSuffix(attachment.FileName, filepath.Ext(attachment.FileName)),
+		Attachments: []bot.Attachment{attachment},
+	})
+	if err != nil {
+		return bot.ArchiveResult{}, err
+	}
+	return results[0], nil
+}
+
 func newService(fake *fakeDrive, root string, cache FolderCache) *Service {
 	return New(Options{
 		Tokens:     fakeTokens{configured: true, authorized: true},
@@ -397,7 +411,7 @@ func TestArchiveBuildsTheNestedFolderPath(t *testing.T) {
 	fake := newFakeDrive(t)
 	service := newService(fake, "Documents/Rent", newMemoryCache())
 
-	result, err := service.Archive(context.Background(), "2026-09", receipt())
+	result, err := archiveOne(service, "2026-09", receipt())
 	if err != nil {
 		t.Fatalf("Archive: %v", err)
 	}
@@ -439,7 +453,7 @@ func TestRememberedFoldersSurviveARestart(t *testing.T) {
 	fake := newFakeDrive(t)
 	cache := newMemoryCache()
 
-	if _, err := newService(fake, "Rent Receipts", cache).Archive(context.Background(), "2026-09", receipt()); err != nil {
+	if _, err := archiveOne(newService(fake, "Rent Receipts", cache), "2026-09", receipt()); err != nil {
 		t.Fatalf("Archive: %v", err)
 	}
 	folderCount := len(fake.files)
@@ -447,7 +461,7 @@ func TestRememberedFoldersSurviveARestart(t *testing.T) {
 	// A restart keeps only what the cache holds.
 	fake.reset()
 	restarted := newService(fake, "Rent Receipts", cache)
-	if _, err := restarted.Archive(context.Background(), "2026-10", bot.Attachment{
+	if _, err := archiveOne(restarted, "2026-10", bot.Attachment{
 		FileName: "2026-10 - Rent.jpg", MIMEType: "image/jpeg", Data: []byte("october"),
 	}); err != nil {
 		t.Fatalf("Archive after restart: %v", err)
@@ -465,7 +479,7 @@ func TestAFolderMovedInDriveIsStillUsed(t *testing.T) {
 	fake := newFakeDrive(t)
 	cache := newMemoryCache()
 
-	if _, err := newService(fake, "Rent Receipts", cache).Archive(context.Background(), "2026-09", receipt()); err != nil {
+	if _, err := archiveOne(newService(fake, "Rent Receipts", cache), "2026-09", receipt()); err != nil {
 		t.Fatalf("Archive: %v", err)
 	}
 
@@ -477,7 +491,7 @@ func TestAFolderMovedInDriveIsStillUsed(t *testing.T) {
 
 	fake.reset()
 	restarted := newService(fake, "Rent Receipts", cache)
-	if _, err := restarted.Archive(context.Background(), "2026-10", bot.Attachment{
+	if _, err := archiveOne(restarted, "2026-10", bot.Attachment{
 		FileName: "2026-10 - Rent.jpg", MIMEType: "image/jpeg", Data: []byte("october"),
 	}); err != nil {
 		t.Fatalf("Archive after the move: %v", err)
@@ -495,7 +509,7 @@ func TestADeletedFolderIsCreatedAgain(t *testing.T) {
 	fake := newFakeDrive(t)
 	cache := newMemoryCache()
 
-	if _, err := newService(fake, "Rent Receipts", cache).Archive(context.Background(), "2026-09", receipt()); err != nil {
+	if _, err := archiveOne(newService(fake, "Rent Receipts", cache), "2026-09", receipt()); err != nil {
 		t.Fatalf("Archive: %v", err)
 	}
 
@@ -505,7 +519,7 @@ func TestADeletedFolderIsCreatedAgain(t *testing.T) {
 	}
 
 	restarted := newService(fake, "Rent Receipts", cache)
-	if _, err := restarted.Archive(context.Background(), "2026-10", bot.Attachment{
+	if _, err := archiveOne(restarted, "2026-10", bot.Attachment{
 		FileName: "2026-10 - Rent.jpg", MIMEType: "image/jpeg", Data: []byte("october"),
 	}); err != nil {
 		t.Fatalf("Archive after the deletion: %v", err)
@@ -526,7 +540,7 @@ func TestAnUnreachableDriveDoesNotDuplicateFolders(t *testing.T) {
 	fake := newFakeDrive(t)
 	cache := newMemoryCache()
 
-	if _, err := newService(fake, "Rent Receipts", cache).Archive(context.Background(), "2026-09", receipt()); err != nil {
+	if _, err := archiveOne(newService(fake, "Rent Receipts", cache), "2026-09", receipt()); err != nil {
 		t.Fatalf("Archive: %v", err)
 	}
 	before := len(fake.files)
@@ -537,7 +551,7 @@ func TestAnUnreachableDriveDoesNotDuplicateFolders(t *testing.T) {
 	fake.failStatus["GET /drive/v3/files/"+root.id] = http.StatusInternalServerError
 
 	restarted := newService(fake, "Rent Receipts", cache)
-	_, err := restarted.Archive(context.Background(), "2026-10", receipt())
+	_, err := archiveOne(restarted, "2026-10", receipt())
 	if err == nil {
 		t.Fatal("Archive succeeded while Drive was failing, want the error surfaced")
 	}
@@ -550,7 +564,7 @@ func TestArchivingAPeriodTwiceReplacesTheFile(t *testing.T) {
 	fake := newFakeDrive(t)
 	service := newService(fake, "Rent Receipts", newMemoryCache())
 
-	first, err := service.Archive(context.Background(), "2026-09", receipt())
+	first, err := archiveOne(service, "2026-09", receipt())
 	if err != nil {
 		t.Fatalf("Archive: %v", err)
 	}
@@ -558,7 +572,7 @@ func TestArchivingAPeriodTwiceReplacesTheFile(t *testing.T) {
 	replacement := receipt()
 	replacement.Data = []byte("the corrected receipt")
 
-	second, err := service.Archive(context.Background(), "2026-09", replacement)
+	second, err := archiveOne(service, "2026-09", replacement)
 	if err != nil {
 		t.Fatalf("second Archive: %v", err)
 	}
@@ -575,7 +589,7 @@ func TestAReceiptResentInAnotherFormatSupersedesTheOldOne(t *testing.T) {
 	fake := newFakeDrive(t)
 	service := newService(fake, "Rent Receipts", newMemoryCache())
 
-	if _, err := service.Archive(context.Background(), "2026-09", receipt()); err != nil {
+	if _, err := archiveOne(service, "2026-09", receipt()); err != nil {
 		t.Fatalf("Archive: %v", err)
 	}
 
@@ -583,7 +597,7 @@ func TestAReceiptResentInAnotherFormatSupersedesTheOldOne(t *testing.T) {
 		Kind: bot.KindPDF, FileName: "2026-09 - Rent.pdf",
 		MIMEType: "application/pdf", Data: []byte("%PDF-1.4"),
 	}
-	if _, err := service.Archive(context.Background(), "2026-09", asPDF); err != nil {
+	if _, err := archiveOne(service, "2026-09", asPDF); err != nil {
 		t.Fatalf("Archive as PDF: %v", err)
 	}
 
@@ -606,7 +620,7 @@ func TestARejectedTokenAsksForANewAuthorization(t *testing.T) {
 		HTTPClient: &http.Client{Transport: staleTokenTransport{}},
 	})
 
-	_, err := service.Archive(context.Background(), "2026-09", receipt())
+	_, err := archiveOne(service, "2026-09", receipt())
 	if !errors.Is(err, google.ErrNeedsReauth) {
 		t.Fatalf("error = %v, want ErrNeedsReauth so the panel can ask for a new authorization", err)
 	}
@@ -643,7 +657,7 @@ func TestAnUnauthorizedServiceExplainsItself(t *testing.T) {
 	if got := english.Render(unauthorized.Reason()); !strings.Contains(got, "panel") {
 		t.Errorf("reason = %q, want it to point at the panel", got)
 	}
-	if _, err := unauthorized.Archive(context.Background(), "2026-09", receipt()); err == nil {
+	if _, err := archiveOne(unauthorized, "2026-09", receipt()); err == nil {
 		t.Error("an unauthorized service archived a receipt")
 	}
 }
@@ -658,5 +672,59 @@ func TestQuoteEscapesTheDriveQueryLanguage(t *testing.T) {
 		if got := quote(input); got != want {
 			t.Errorf("quote(%q) = %s, want %s", input, got, want)
 		}
+	}
+}
+
+func TestAnAlbumKeepsEveryPageAndSupersedesTheRest(t *testing.T) {
+	fake := newFakeDrive(t)
+	service := newService(fake, "Rent Receipts", newMemoryCache())
+	ctx := context.Background()
+
+	page := func(name, data string) bot.Attachment {
+		return bot.Attachment{Kind: bot.KindImage, FileName: name, MIMEType: "image/jpeg", Data: []byte(data)}
+	}
+	archive := func(pages ...bot.Attachment) []bot.ArchiveResult {
+		t.Helper()
+		results, err := service.Archive(ctx, bot.ArchiveSet{Period: "2026-09", BaseName: "2026-09 - Rent", Attachments: pages})
+		if err != nil {
+			t.Fatalf("Archive: %v", err)
+		}
+		if len(results) != len(pages) {
+			t.Fatalf("%d results for %d pages", len(results), len(pages))
+		}
+		return results
+	}
+
+	// First a single photo, then the same period as a three page album.
+	if _, err := archiveOne(service, "2026-09", receipt()); err != nil {
+		t.Fatalf("Archive: %v", err)
+	}
+	three := archive(
+		page("2026-09 - Rent (1).jpg", "one"),
+		page("2026-09 - Rent (2).jpg", "two"),
+		page("2026-09 - Rent (3).jpg", "three"),
+	)
+	if three[0].FileID == three[1].FileID || three[1].FileID == three[2].FileID {
+		t.Fatalf("pages share a drive file: %+v", three)
+	}
+	if !fake.byName(t, "2026-09 - Rent.jpg").trashed {
+		t.Error("the single photo the album replaced is still in the folder")
+	}
+	for _, name := range []string{"2026-09 - Rent (1).jpg", "2026-09 - Rent (2).jpg", "2026-09 - Rent (3).jpg"} {
+		if fake.byName(t, name).trashed {
+			t.Errorf("%s was trashed by its own album", name)
+		}
+	}
+
+	// Sent again with two pages: those are replaced in place, the third goes.
+	two := archive(page("2026-09 - Rent (1).jpg", "uno"), page("2026-09 - Rent (2).jpg", "dos"))
+	if two[0].FileID != three[0].FileID || two[1].FileID != three[1].FileID {
+		t.Errorf("the pages were uploaded again instead of replaced: %+v then %+v", three, two)
+	}
+	if got := string(fake.files[two[1].FileID].data); got != "dos" {
+		t.Errorf("page 2 holds %q, want the new bytes", got)
+	}
+	if !fake.byName(t, "2026-09 - Rent (3).jpg").trashed {
+		t.Error("the page the new album no longer has is still in the folder")
 	}
 }

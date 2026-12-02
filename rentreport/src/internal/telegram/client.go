@@ -147,9 +147,18 @@ func (c *Client) GetMe(ctx context.Context) (*User, error) {
 
 // GetUpdates long polls for new updates starting at offset.
 func (c *Client) GetUpdates(ctx context.Context, offset int64) ([]Update, error) {
+	return c.GetUpdatesWithin(ctx, offset, pollTimeout)
+}
+
+// GetUpdatesWithin is GetUpdates with a shorter wait, for when the caller has
+// something to finish as soon as Telegram goes quiet. The wait is rounded
+// down to whole seconds, and anything under a second asks Telegram not to
+// wait at all.
+func (c *Client) GetUpdatesWithin(ctx context.Context, offset int64, wait time.Duration) ([]Update, error) {
+	wait = min(wait, pollTimeout)
 	payload := map[string]any{
 		"offset":  offset,
-		"timeout": int(pollTimeout.Seconds()),
+		"timeout": int(wait.Seconds()),
 		// Everything else (edits, joins, reactions) is noise for this add-on.
 		"allowed_updates": []string{"message", "callback_query"},
 	}

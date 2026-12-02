@@ -1,5 +1,5 @@
 name: RentReport
-version: "0.7.0"
+version: "0.8.0"
 slug: rentreport
 description: Receive rent receipts on Telegram, archive them in Google Drive and forward them over WhatsApp
 url: https://github.com/CHANGEME/RentReport/tree/main/rentreport

@@ -26,7 +26,19 @@ type Attachment struct {
 	Data     []byte
 }
 
-// ArchiveResult identifies a receipt stored in Google Drive.
+// ArchiveSet is everything one receipt archives: one file, or one per page of
+// an album.
+type ArchiveSet struct {
+	// Period is the rent period, as YYYY-MM.
+	Period string
+	// BaseName is the file name the receipt's files share, without extension
+	// or page number. Earlier files of the period that start with it and are
+	// not part of this set are superseded.
+	BaseName    string
+	Attachments []Attachment
+}
+
+// ArchiveResult identifies a receipt file stored in Google Drive.
 type ArchiveResult struct {
 	FileID string
 	URL    string
@@ -36,8 +48,9 @@ type ArchiveResult struct {
 type Archiver interface {
 	// Available reports whether the archiver can run right now.
 	Available() bool
-	// Archive uploads the attachment under the given rent period.
-	Archive(ctx context.Context, period string, attachment Attachment) (ArchiveResult, error)
+	// Archive uploads the attachments of a receipt and returns one result per
+	// attachment, in the same order.
+	Archive(ctx context.Context, set ArchiveSet) ([]ArchiveResult, error)
 }
 
 // Messenger forwards a receipt over WhatsApp.
@@ -93,8 +106,8 @@ func (UnwiredArchiver) Available() bool { return false }
 func (UnwiredArchiver) Reason() lang.Ref { return lang.Msg("stage.drive.unwired") }
 
 // Archive always fails with ErrNotWired.
-func (UnwiredArchiver) Archive(context.Context, string, Attachment) (ArchiveResult, error) {
-	return ArchiveResult{}, ErrNotWired
+func (UnwiredArchiver) Archive(context.Context, ArchiveSet) ([]ArchiveResult, error) {
+	return nil, ErrNotWired
 }
 
 // UnwiredMessenger stands in when no messenger was supplied.
