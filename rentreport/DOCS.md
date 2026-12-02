@@ -212,13 +212,21 @@ Telegram confirmation and can be overridden before anything is uploaded.
 ## Using it
 
 Send a photo, an image file or a PDF to the group. The bot replies with a
-confirmation showing the period it resolved, the file name it will archive and
-the recipient, plus four buttons:
+confirmation showing the period it resolved, the file name it will archive,
+the recipient and the caption, plus these buttons:
 
 ```
 ◀ Previous month     Next month ▶
+✏️ Edit caption
 ✅ Confirm           ✖ Cancel
 ```
+
+To say something different with one receipt, press ✏️ Edit caption and reply
+with the new text, or simply reply to the confirmation. The change applies to
+that receipt only; `whatsapp_caption` stays as it is for the next one. The
+same placeholders work, and ↩ Original caption, which appears once the text is
+edited, goes back to the configured one. `/resend` repeats the caption the
+receipt was sent with.
 
 Nothing is uploaded or sent until Confirm is pressed. Confirmations stay
 actionable for 24 hours and survive add-on restarts.

@@ -42,6 +42,12 @@ type Pending struct {
 	Period      string        `json:"period"`
 	RequestedBy string        `json:"requested_by"`
 	CreatedAt   time.Time     `json:"created_at"`
+	// Caption replaces the configured WhatsApp caption for this receipt
+	// only. Empty means the configured one.
+	Caption string `json:"caption,omitempty"`
+	// CaptionAskMsgID is the message asking for a new caption, while the bot
+	// waits for the answer. Zero when it is not waiting.
+	CaptionAskMsgID int64 `json:"caption_ask_message_id,omitempty"`
 }
 
 // PendingFile is one file of a pending receipt, still on Telegram.
@@ -91,10 +97,14 @@ type Receipt struct {
 	DriveFileID string        `json:"drive_file_id,omitempty"`
 	DriveURL    string        `json:"drive_url,omitempty"`
 	Files       []ReceiptFile `json:"files,omitempty"`
-	ArchivedAt  time.Time     `json:"archived_at"`
-	DeliveredAt *time.Time    `json:"delivered_at,omitempty"`
-	Status      Status        `json:"status"`
-	Error       string        `json:"error,omitempty"`
+	// Caption is the caption the receipt was sent with when it was edited
+	// for this receipt, so a resend says the same. Empty means the
+	// configured one.
+	Caption     string     `json:"caption,omitempty"`
+	ArchivedAt  time.Time  `json:"archived_at"`
+	DeliveredAt *time.Time `json:"delivered_at,omitempty"`
+	Status      Status     `json:"status"`
+	Error       string     `json:"error,omitempty"`
 }
 
 // ReceiptFile is one archived file of a receipt.
@@ -227,6 +237,35 @@ func (s *Store) LatestPending(chatID int64) (Pending, bool) {
 	found := false
 	for _, p := range s.state.Pending {
 		if p.ChatID != chatID {
+			continue
+		}
+		if !found || p.CreatedAt.After(latest.CreatedAt) {
+			latest, found = p, true
+		}
+	}
+	return latest, found
+}
+
+// PendingAnswering returns the pending confirmation a text message in a chat
+// is for: the one whose prompt or caption request it replies to, or, for a
+// message that replies to nothing, the latest one waiting for a caption.
+func (s *Store) PendingAnswering(chatID, replyTo int64) (Pending, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var latest Pending
+	found := false
+	for _, p := range s.state.Pending {
+		if p.ChatID != chatID {
+			continue
+		}
+		if replyTo != 0 {
+			if replyTo == p.PromptMsgID || replyTo == p.CaptionAskMsgID {
+				return p, true
+			}
+			continue
+		}
+		if p.CaptionAskMsgID == 0 {
 			continue
 		}
 		if !found || p.CreatedAt.After(latest.CreatedAt) {

@@ -31,6 +31,8 @@ type Message struct {
 	// MediaGroupID is shared by the messages of an album: several photos or
 	// files sent together arrive as one message each, tied by this ID.
 	MediaGroupID string `json:"media_group_id"`
+	// ReplyToMessage is the message this one answers, when it is a reply.
+	ReplyToMessage *Message `json:"reply_to_message"`
 }
 
 // LargestPhoto returns the highest resolution rendition of a photo message,
@@ -120,6 +122,13 @@ type InlineKeyboardButton struct {
 // InlineKeyboardMarkup is the keyboard attached to a message.
 type InlineKeyboardMarkup struct {
 	InlineKeyboard [][]InlineKeyboardButton `json:"inline_keyboard"`
+}
+
+// ForceReply asks the client to open a reply to the message it is attached
+// to, which is how the bot asks for a line of text.
+type ForceReply struct {
+	ForceReply            bool   `json:"force_reply"`
+	InputFieldPlaceholder string `json:"input_field_placeholder,omitempty"`
 }
 
 // BotCommand is an entry of the command menu shown in Telegram clients.

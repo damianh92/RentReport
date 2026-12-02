@@ -52,6 +52,8 @@ func (b *Bot) handleMessage(ctx context.Context, msg *telegram.Message) {
 			return
 		}
 		b.handleReceipt(ctx, []*telegram.Message{msg})
+	case strings.TrimSpace(msg.Text) != "":
+		b.handleText(ctx, msg)
 	}
 }
 
@@ -177,7 +179,7 @@ func (b *Bot) handleReceipt(ctx context.Context, messages []*telegram.Message) {
 		ChatID:           first.Chat.ID,
 		Text:             b.promptText(pending, warning),
 		ReplyToMessageID: first.MessageID,
-		Keyboard:         keyboardFor(b.t, pending.ID),
+		Keyboard:         keyboardFor(b.t, pending),
 	})
 	if err != nil {
 		b.log.Error("sending the confirmation prompt failed", "error", err)
@@ -219,6 +221,10 @@ func (b *Bot) handleCallback(ctx context.Context, query *telegram.CallbackQuery)
 		b.confirm(ctx, query, pending)
 	case "no":
 		b.cancel(ctx, query, pending)
+	case "tx":
+		b.askCaption(ctx, query, pending)
+	case "tr":
+		b.resetCaption(ctx, query, pending)
 	default:
 		b.answer(ctx, query.ID, "")
 	}
@@ -258,10 +264,82 @@ func (b *Bot) applyPeriod(ctx context.Context, pending store.Pending, target per
 		return
 	}
 
+	b.refreshPrompt(ctx, pending)
+}
+
+// refreshPrompt redraws the confirmation message after the receipt changed,
+// keeping its buttons.
+func (b *Bot) refreshPrompt(ctx context.Context, pending store.Pending) {
 	if err := b.client.EditMessage(ctx, pending.ChatID, pending.PromptMsgID,
-		b.promptText(pending, lang.Ref{}), keyboardFor(b.t, pending.ID)); err != nil {
+		b.promptText(pending, lang.Ref{}), keyboardFor(b.t, pending)); err != nil {
 		b.log.Warn("refreshing the confirmation prompt failed", "error", err)
 	}
+}
+
+// askCaption asks for the WhatsApp caption of one receipt. The answer is a
+// reply to the question, which handleText picks up.
+func (b *Bot) askCaption(ctx context.Context, query *telegram.CallbackQuery, pending store.Pending) {
+	b.answer(ctx, query.ID, "")
+
+	sent, err := b.client.SendMessage(ctx, telegram.SendMessageParams{
+		ChatID:           pending.ChatID,
+		Text:             b.t.T("bot.caption.ask", b.captionFor(pending.Period, pending.Caption)),
+		ReplyToMessageID: pending.PromptMsgID,
+		ForceReply: &telegram.ForceReply{
+			ForceReply:            true,
+			InputFieldPlaceholder: b.t.T("bot.caption.placeholder"),
+		},
+	})
+	if err != nil {
+		b.log.Error("asking for the caption failed", "error", err)
+		return
+	}
+
+	pending.CaptionAskMsgID = sent.MessageID
+	if err := b.store.PutPending(pending); err != nil {
+		b.log.Error("updating the pending confirmation failed", "error", err)
+	}
+}
+
+// resetCaption goes back to the configured caption.
+func (b *Bot) resetCaption(ctx context.Context, query *telegram.CallbackQuery, pending store.Pending) {
+	pending.Caption = ""
+	pending.CaptionAskMsgID = 0
+	if err := b.store.PutPending(pending); err != nil {
+		b.log.Error("updating the pending confirmation failed", "error", err)
+		b.answer(ctx, query.ID, "")
+		return
+	}
+	b.refreshPrompt(ctx, pending)
+	b.answer(ctx, query.ID, b.t.T("bot.caption.reset"))
+}
+
+// handleText takes a plain message as the caption of a pending receipt when
+// it answers one: a reply to the prompt or to the caption question, or any
+// message while the bot is waiting for a caption. Other chatter in the group
+// is left alone.
+func (b *Bot) handleText(ctx context.Context, msg *telegram.Message) {
+	var replyTo int64
+	if msg.ReplyToMessage != nil {
+		replyTo = msg.ReplyToMessage.MessageID
+	}
+
+	pending, found := b.store.PendingAnswering(msg.Chat.ID, replyTo)
+	if !found {
+		return
+	}
+
+	pending.Caption = strings.TrimSpace(msg.Text)
+	pending.CaptionAskMsgID = 0
+	if err := b.store.PutPending(pending); err != nil {
+		b.log.Error("updating the pending confirmation failed", "error", err)
+		b.reply(ctx, msg, b.t.T("bot.store_failed"))
+		return
+	}
+
+	b.refreshPrompt(ctx, pending)
+	b.reply(ctx, msg, b.t.T("bot.caption.set"))
+	b.log.Info("caption edited for a pending receipt", "id", pending.ID)
 }
 
 func (b *Bot) confirm(ctx context.Context, query *telegram.CallbackQuery, pending store.Pending) {
@@ -339,6 +417,7 @@ func (b *Bot) process(ctx context.Context, pending store.Pending) {
 
 	receipt := store.Receipt{
 		Period:     pending.Period,
+		Caption:    pending.Caption,
 		ArchivedAt: b.now(),
 		Status:     store.StatusArchived,
 	}
@@ -364,7 +443,7 @@ func (b *Bot) process(ctx context.Context, pending store.Pending) {
 		return
 	}
 
-	if err := b.deliver(ctx, pending.Period, attachments); err != nil {
+	if err := b.deliver(ctx, pending.Period, pending.Caption, attachments); err != nil {
 		log.Error("WhatsApp delivery failed", "error", err)
 
 		receipt.Error = err.Error()
@@ -394,8 +473,8 @@ func (b *Bot) process(ctx context.Context, pending store.Pending) {
 
 // deliver sends the files of a receipt over WhatsApp, in order. Only the first
 // carries the caption, so the landlord reads it once above the photos.
-func (b *Bot) deliver(ctx context.Context, rawPeriod string, attachments []Attachment) error {
-	caption := b.captionFor(rawPeriod)
+func (b *Bot) deliver(ctx context.Context, rawPeriod, override string, attachments []Attachment) error {
+	caption := b.captionFor(rawPeriod, override)
 	for i, attachment := range attachments {
 		if i > 0 {
 			caption = ""
@@ -491,7 +570,7 @@ func (b *Bot) commandResend(ctx context.Context, msg *telegram.Message, args []s
 		})
 	}
 
-	if err := b.deliver(ctx, receipt.Period, attachments); err != nil {
+	if err := b.deliver(ctx, receipt.Period, receipt.Caption, attachments); err != nil {
 		b.log.Error("resending the receipt failed", "error", err, "period", receipt.Period)
 
 		receipt.Error = err.Error()
@@ -749,13 +828,19 @@ func summarize(receipt *store.Receipt) {
 	}
 }
 
-// captionFor renders the WhatsApp caption of a period.
-func (b *Bot) captionFor(rawPeriod string) string {
+// captionFor renders the WhatsApp caption of a period: the one edited for the
+// receipt when there is one, the configured one otherwise. Both may use the
+// period placeholders.
+func (b *Bot) captionFor(rawPeriod, override string) string {
+	caption := b.cfg.WhatsAppCaption
+	if override != "" {
+		caption = override
+	}
 	parsed, err := period.Parse(rawPeriod)
 	if err != nil {
-		return b.cfg.WhatsAppCaption
+		return caption
 	}
-	return parsed.Format(b.cfg.WhatsAppCaption, b.cfg.Locale)
+	return parsed.Format(caption, b.cfg.Locale)
 }
 
 // promptText renders the confirmation message of a pending receipt.
@@ -777,6 +862,11 @@ func (b *Bot) promptText(pending store.Pending, warning lang.Ref) string {
 	}
 	sb.WriteString(b.t.T("bot.prompt.drive", b.cfg.DriveFolderName, year))
 	sb.WriteString(b.t.T("bot.prompt.whatsapp", b.cfg.WhatsAppRecipient))
+	captionKey := "bot.prompt.caption"
+	if pending.Caption != "" {
+		captionKey = "bot.prompt.caption_edited"
+	}
+	sb.WriteString(b.t.T(captionKey, b.captionFor(pending.Period, pending.Caption)))
 	if pending.RequestedBy != "" {
 		sb.WriteString(b.t.T("bot.prompt.from", pending.RequestedBy))
 	}

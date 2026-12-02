@@ -176,6 +176,9 @@ type SendMessageParams struct {
 	Text             string
 	ReplyToMessageID int64
 	Keyboard         *InlineKeyboardMarkup
+	// ForceReply asks for an answer instead of showing buttons; it is
+	// ignored when Keyboard is set.
+	ForceReply *ForceReply
 }
 
 // SendMessage posts a message and returns it.
@@ -189,8 +192,11 @@ func (c *Client) SendMessage(ctx context.Context, params SendMessageParams) (*Me
 		// The receipt may have been deleted while we were working.
 		payload["allow_sending_without_reply"] = true
 	}
-	if params.Keyboard != nil {
+	switch {
+	case params.Keyboard != nil:
 		payload["reply_markup"] = params.Keyboard
+	case params.ForceReply != nil:
+		payload["reply_markup"] = params.ForceReply
 	}
 
 	message := &Message{}

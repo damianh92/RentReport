@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"rentreport/internal/lang"
+	"rentreport/internal/store"
 	"rentreport/internal/telegram"
 )
 
@@ -171,13 +172,25 @@ func commandMenu(t *lang.Catalog) []telegram.BotCommand {
 // keyboardFor builds the confirmation buttons for a pending receipt. The
 // callback data is an internal identifier and stays the same in every
 // language, so a prompt sent before the option changed still works.
-func keyboardFor(t *lang.Catalog, id string) *telegram.InlineKeyboardMarkup {
+func keyboardFor(t *lang.Catalog, pending store.Pending) *telegram.InlineKeyboardMarkup {
+	id := pending.ID
+
+	caption := []telegram.InlineKeyboardButton{
+		{Text: t.T("bot.button.edit_caption"), CallbackData: "tx:" + id},
+	}
+	if pending.Caption != "" {
+		caption = append(caption, telegram.InlineKeyboardButton{
+			Text: t.T("bot.button.reset_caption"), CallbackData: "tr:" + id,
+		})
+	}
+
 	return &telegram.InlineKeyboardMarkup{
 		InlineKeyboard: [][]telegram.InlineKeyboardButton{
 			{
 				{Text: t.T("bot.button.previous"), CallbackData: "sh:" + id + ":-1"},
 				{Text: t.T("bot.button.next"), CallbackData: "sh:" + id + ":1"},
 			},
+			caption,
 			{
 				{Text: t.T("bot.button.confirm"), CallbackData: "ok:" + id},
 				{Text: t.T("bot.button.cancel"), CallbackData: "no:" + id},

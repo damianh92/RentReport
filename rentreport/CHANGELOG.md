@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.0
+
+The WhatsApp caption can be changed for one receipt, before it is sent.
+
+- The confirmation shows the caption that will go out with the receipt.
+- ✏️ Edit caption asks for a new one; replying to the confirmation does the
+  same. It applies to that receipt only, may use the same placeholders as
+  `whatsapp_caption`, and ↩ Original caption goes back to the configured one.
+- `/resend` repeats the caption the receipt was sent with.
+
 ## 0.8.0
 
 A receipt can be more than one photo.
